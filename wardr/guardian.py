@@ -372,9 +372,11 @@ def _audit_authorized_keys(home: Path) -> dict:
     }
 
 
-def _audit_uid_zero_accounts(passwd_path: Path = Path("/etc/passwd")) -> list[str]:
-    if platform.system() not in ("Darwin", "Linux"):
-        return []
+def _audit_uid_zero_accounts(passwd_path: Path | None = None) -> list[str]:
+    if passwd_path is None:
+        if platform.system() not in ("Darwin", "Linux"):
+            return []
+        passwd_path = Path("/etc/passwd")
     text = _read_text_bounded(passwd_path, limit=256 * 1024)
     if not text:
         return []
@@ -395,7 +397,7 @@ def audit_intruders(
     processes: list[dict] | None = None,
     sessions: list[dict] | None = None,
     home: Path | None = None,
-    passwd_path: Path = Path("/etc/passwd"),
+    passwd_path: Path | None = None,
 ) -> dict:
     """Answer 'Is anyone on my machine messing around?' across sessions, remote apps, SSH keys, and root accounts."""
     resolved_home = Path(home) if home is not None else Path.home()
