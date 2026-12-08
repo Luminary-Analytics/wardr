@@ -1,6 +1,7 @@
 """Strictly allowlisted OS Settings deep-links and scripted local security fixes."""
 
 import os
+from pathlib import Path
 import platform
 import shutil
 import subprocess

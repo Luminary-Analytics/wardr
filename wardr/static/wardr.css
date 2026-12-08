@@ -3306,3 +3306,199 @@ body:has(dialog[open]) .radar-blip {
 :root[data-theme="dark"] .oauth-body {
   background: radial-gradient(circle at 50% 25%, #123326 0%, #050f0c 70%);
 }
+
+
+/* ---------------------------------------------------------------------------
+   Machine Safety Pulse (Overview) & Machine Guard View
+   --------------------------------------------------------------------------- */
+.guard-pulse-head,
+.guard-hero-head {
+  align-items: flex-start;
+  gap: 14px;
+}
+.guard-pulse-actions,
+.guard-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.guard-pillar-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.guard-pillar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 14px 15px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: #f8fbf6;
+  color: inherit;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.guard-pillar:hover {
+  transform: translateY(-1px);
+  border-color: #93c49d;
+  box-shadow: 0 6px 18px rgba(18, 43, 36, 0.08);
+}
+.guard-pillar[data-verdict="green"] {
+  border-left: 4px solid var(--rag-green);
+}
+.guard-pillar[data-verdict="amber"] {
+  border-left: 4px solid var(--rag-amber);
+}
+.guard-pillar[data-verdict="red"] {
+  border-left: 4px solid var(--rag-red);
+}
+.guard-pillar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.guard-pillar-q {
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.guard-pillar h3 {
+  font-size: 0.96rem;
+  line-height: 1.25;
+}
+.guard-pillar-headline {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.guard-pillar-detail {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.guard-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.guard-subsection {
+  margin-top: 16px;
+}
+.guard-subsection h3 {
+  font-size: 0.92rem;
+  margin-bottom: 10px;
+}
+.guard-item-row {
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: #fbfdf9;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.guard-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.guard-item-title {
+  font-weight: 650;
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+.guard-item-meta {
+  font-size: 0.82rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.guard-item-code {
+  margin-top: 4px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(18, 43, 36, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.wm-inspector h3 {
+  font-size: 0.98rem;
+  margin-bottom: 4px;
+}
+.wm-inspector-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 12px;
+}
+.wm-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wm-pane textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 92px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+}
+
+.checklist-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.check-search-input {
+  min-width: 220px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+:root[data-theme="dark"] .guard-pillar,
+:root[data-theme="dark"] .guard-item-row {
+  background: #0c2219;
+  border-color: rgba(146, 198, 173, 0.18);
+}
+:root[data-theme="dark"] .guard-pillar:hover {
+  border-color: rgba(146, 224, 173, 0.44);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+:root[data-theme="dark"] .guard-pillar-headline,
+:root[data-theme="dark"] .guard-item-title {
+  color: #eef8f1;
+}
+:root[data-theme="dark"] .guard-item-code {
+  background: rgba(5, 16, 12, 0.72);
+  color: #c8e9d6;
+}
+
+@media (max-width: 1120px) {
+  .guard-pillar-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .guard-two-col,
+  .wm-inspector-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .guard-pillar-grid {
+    grid-template-columns: 1fr;
+  }
+}

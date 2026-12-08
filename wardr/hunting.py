@@ -306,6 +306,36 @@ def _matches_feed_predicate(event: _Event, predicate: dict) -> bool:
     return True
 
 
+def _guardian_alerts(events: list[_Event]) -> Iterator[dict]:
+    for event in events:
+        if event.signal == ("Outbound Egress Guard", "Suspicious outbound connection"):
+            yield _alert(
+                "suspicious-outbound-egress",
+                "Suspicious outbound network connection detected",
+                "high",
+                "high",
+                f"{event.detail} Confirm whether you recognize the process and destination.",
+                [event],
+                [
+                    "Open Machine Guard → Outbound Traffic to inspect the process, PID, and remote IP:port.",
+                    "If you did not launch this process, terminate it immediately and run a Heavy Scan.",
+                ],
+            )
+        elif event.signal == ("Intruder Guard", "Remote login session detected"):
+            yield _alert(
+                "remote-intruder-session",
+                "Active remote login session detected",
+                "high",
+                "high",
+                f"{event.detail} Verify that this remote sign-in belongs to you.",
+                [event],
+                [
+                    "Open Machine Guard → Intruder Guard to inspect the remote user and origin IP.",
+                    "If unexpected, disconnect the session, disable Remote Login / Screen Sharing, and rotate credentials.",
+                ],
+            )
+
+
 def _baseline_drift_alerts(events: list[_Event]) -> Iterator[dict]:
     drift_titles = {
         "Novel non-loopback TCP listener (baseline drift)": (
@@ -398,6 +428,7 @@ def analyze(status: dict, *, now: datetime | None = None, feed_rules: list[dict]
         *_authentication_alerts(events),
         *_exposure_alerts(events),
         *_windows_alerts(events),
+        *_guardian_alerts(events),
         *_baseline_drift_alerts(events),
         *_feed_rule_alerts(events, feed_rules),
     ]

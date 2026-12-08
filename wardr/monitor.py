@@ -44,6 +44,8 @@ _SSH_FAILURE = re.compile(r"failed password|authentication failure|maximum authe
 _LISTENERS = "TCP listeners"
 _LAUNCH_ITEMS = "macOS launch items"
 _LINUX_SSH = "Linux SSH journal"
+_EGRESS_GUARD = "Outbound Egress Guard"
+_INTRUDER_GUARD = "Intruder Guard"
 _WINDOWS_EVENTS = {
     "System": {
         7045: ("Service Control Manager", "medium", "Windows service installed",
@@ -347,7 +349,7 @@ class Monitor:
         self._history_detail = None
         self._events = self._load_history()
         self._baselines = self._load_baselines()
-        sources = [("tcp-listeners", _LISTENERS)]
+        sources = [("tcp-listeners", _LISTENERS), ("egress-guard", _EGRESS_GUARD)]
         if self._system == "Darwin":
             sources.append(("macos-launch", _LAUNCH_ITEMS))
         elif self._system == "Linux":
@@ -484,6 +486,41 @@ class Monitor:
         listener_detail = ("New non-loopback TCP listeners observed between samples." if listeners is not None
                            else "Wardr could not read the local TCP listening sockets.")
         coverage.insert(0, _coverage("tcp-listeners", _LISTENERS, listeners is not None, listener_detail))
+
+        # Lightweight continuous watch for high-risk outbound egress & remote login sessions
+        egress_ok = False
+        try:
+            from . import egress as egress_mod, guardian as guardian_mod
+            eg_snap = egress_mod.collect_egress()
+            egress_ok = any(c.get("available") is True for c in (eg_snap.get("coverage") or []))
+            at_now = _utc()
+            for alert in (eg_snap.get("alerts") or [])[:8]:
+                if alert.get("severity") in ("critical", "high"):
+                    events.append(_event(
+                        at_now,
+                        "high",
+                        "Suspicious outbound connection",
+                        f"{alert.get('title')} ({alert.get('remote', '')}).",
+                        _EGRESS_GUARD,
+                        identity=f"egress/{alert.get('id')}/{alert.get('remote')}",
+                    ))
+            for sess in guardian_mod._collect_sessions():
+                if sess.get("is_remote"):
+                    events.append(_event(
+                        at_now,
+                        "high",
+                        "Remote login session detected",
+                        f"Remote session for user {sess['user']} on {sess['tty']} from {sess['remote_host']}.",
+                        _INTRUDER_GUARD,
+                        identity=f"remote-session/{sess['user']}/{sess['tty']}/{sess['remote_host']}",
+                    ))
+        except Exception:
+            egress_ok = False
+        egress_detail = (
+            "Watches for shells or backdoors sending outbound traffic and unexpected remote logins."
+            if egress_ok else "Outbound socket watch was partially unavailable for this account."
+        )
+        coverage.append(_coverage("egress-guard", _EGRESS_GUARD, egress_ok, egress_detail))
         return listeners, launch_items, events, coverage
 
     def _poll(self, stopping=None):

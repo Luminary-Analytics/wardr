@@ -7,6 +7,39 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.0",
+        "date": "2026-12-08",
+        "title": "Machine Guard: Intruder Watch, Hidden Scripts, Watermark Inspector & Outbound Packet Guard",
+        "summary": "Introduces the 4-pillar Machine Guard across the dashboard, live radar, 8-probe Self-Pen-Test Lab, and CLI so you can immediately verify nobody is remotely on your machine, no hidden scripts or invisible watermarks are hiding in files/configs, and no suspicious packets are being sent out.",
+        "highlights": [
+            {
+                "tag": "New",
+                "title": "Machine Guard View & 4-Pillar Overview Safety Pulse",
+                "detail": "Four instant plain-English cards right on Overview—plus a dedicated Machine Guard tab—answer whether anyone is remotely signed in, whether hidden scripts are running, whether invisible watermarks exist, and which apps are sending outbound traffic.",
+            },
+            {
+                "tag": "New",
+                "title": "Outbound Packet, Hosts File & Proxy Traffic Guard",
+                "detail": "Maps every live app sending outbound internet/LAN traffic, flags shells/interpreters or backdoor/mining ports talking out, detects /etc/hosts hijacks and intercepting proxies, and alerts continuously in the 30-second radar.",
+            },
+            {
+                "tag": "New",
+                "title": "Interactive Hidden Watermark & Covert File Inspector",
+                "detail": "Detects and decodes invisible Unicode Tag steganography, Trojan Source BiDi overrides, zero-width watermarks, Variation Selector smuggling, 1x1 tracking pixels, SVG scripts, PNG/JPEG/PDF polyglot payloads, and non-standard xattrs—with 1-click watermark-stripped copy.",
+            },
+            {
+                "tag": "New",
+                "title": "Intruder & Hidden Script Hunter + Expanded 8-Probe Self-Pen-Test Lab",
+                "detail": "Audits live remote login sessions, remote-control/RMM/reverse-tunnel tools (AnyDesk, TeamViewer, Screen Sharing, ngrok, chisel), ~/.ssh/authorized_keys forced-command hooks, shell profiles, cron, LaunchAgents, git hooks, and stealth processes, backed by new `wardr guard`, `wardr quick`, `wardr egress`, and `wardr watermarks` CLI commands.",
+            },
+            {
+                "tag": "Improved",
+                "title": "Checklist Search & Category Filters + Windows Script Fix",
+                "detail": "Added live keyword search and category filtering to the Checklist view for effortless triage, and fixed a missing `Path` import in Windows scripted remediation.",
+            },
+        ],
+    },
+    {
         "version": "0.4.7",
         "date": "2026-11-25",
         "title": "Dashboard Connection Hotfix & Accepted-Risk Checklist Consistency",

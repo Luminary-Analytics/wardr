@@ -19,6 +19,7 @@
       </a>
       <nav class="navigation" aria-label="Main navigation">
         <a href="#overview" data-nav="overview" aria-current="page"><span class="icon icon-grid" aria-hidden="true"></span>Overview</a>
+        <a href="#guard" data-nav="guard"><span class="icon icon-defend" aria-hidden="true"></span>Machine Guard</a>
         <a href="#checklist" data-nav="checklist"><span class="icon icon-check" aria-hidden="true"></span>Checklist</a>
         <a href="#defense" data-nav="defense"><span class="icon icon-defend" aria-hidden="true"></span>Defense</a>
         <a href="#events" data-nav="events"><span class="icon icon-pulse" aria-hidden="true"></span>Events</a>
@@ -195,6 +196,22 @@
               </div>
             </article>
 
+            <article class="card guard-pulse-card" id="guard-pulse-card" data-verdict="pending">
+              <div class="section-heading guard-pulse-head">
+                <div>
+                  <h2>Machine Safety Pulse</h2>
+                  <p id="guard-pulse-subtitle">Instant answers on intruders, hidden scripts, invisible watermarks, and outbound packets.</p>
+                </div>
+                <div class="guard-pulse-actions">
+                  <button type="button" class="button button-secondary button-small" id="overview-guard-run" disabled>Sweep now</button>
+                  <a href="#guard" class="text-link">Open Machine Guard <span aria-hidden="true">↗</span></a>
+                </div>
+              </div>
+              <div class="guard-pillar-grid" id="overview-guard-grid">
+                <p class="empty">Running initial Machine Guard sweep…</p>
+              </div>
+            </article>
+
             <article class="card threat-panel" id="threat-panel" data-threat-state="clear" aria-live="polite">
               <div class="threat-header">
                 <div class="threat-title-row">
@@ -336,6 +353,130 @@
           </div>
         </section>
 
+        <section class="view" id="guard-view" aria-labelledby="page-title" hidden>
+          <div class="overview-stack">
+            <article class="card guard-hero" id="guard-hero" data-verdict="pending">
+              <div class="section-heading guard-hero-head">
+                <div>
+                  <span class="status-label" id="guard-hero-badge" data-tone="unknown">Waiting</span>
+                  <h2 id="guard-hero-title">Checking if your machine is clean, private, and quiet</h2>
+                  <p id="guard-hero-summary">Sweeps active sessions, remote-control tools, hidden scripts, invisible Unicode watermarks, and outbound network traffic.</p>
+                </div>
+                <div class="guard-hero-actions">
+                  <button type="button" class="button button-primary" id="guard-run-btn" disabled>Run Full Guard Sweep</button>
+                  <span class="muted-note" id="guard-checked-at">Not run yet</span>
+                </div>
+              </div>
+              <p class="notice" id="guard-notice" role="status" hidden></p>
+              <div class="guard-pillar-grid" id="guard-pillar-grid"></div>
+            </article>
+
+            <div class="guard-two-col">
+              <article class="card" id="guard-section-intruders">
+                <div class="section-heading">
+                  <div>
+                    <h2>Who’s on my machine?</h2>
+                    <p id="guard-intruders-sub">Active login sessions, remote desktop/screen-sharing tools, reverse tunnels &amp; authorized SSH keys.</p>
+                  </div>
+                  <span class="status-label" id="guard-intruders-badge" data-tone="unknown">Waiting</span>
+                </div>
+                <div class="guard-subsection">
+                  <h3>Active sessions &amp; remote-access tools</h3>
+                  <div id="guard-intruders-list" class="check-list"><p class="empty">Run Machine Guard to inspect sessions and remote tools.</p></div>
+                </div>
+                <div class="guard-subsection">
+                  <h3>Authorized SSH keys</h3>
+                  <div id="guard-ssh-keys-list" class="check-list"><p class="empty">No SSH keys inspected yet.</p></div>
+                </div>
+              </article>
+
+              <article class="card" id="guard-section-scripts">
+                <div class="section-heading">
+                  <div>
+                    <h2>Hidden scripts &amp; live processes</h2>
+                    <p id="guard-scripts-sub">Checks shell startup profiles, cron jobs, LaunchAgents/startup, git hooks, and stealth processes.</p>
+                  </div>
+                  <span class="status-label" id="guard-scripts-badge" data-tone="unknown">Waiting</span>
+                </div>
+                <div id="guard-scripts-metrics" class="defense-metrics" hidden></div>
+                <div id="guard-scripts-list" class="check-list"><p class="empty">Run Machine Guard to hunt for hidden scripts.</p></div>
+              </article>
+            </div>
+
+            <article class="card" id="guard-section-egress">
+              <div class="section-heading">
+                <div>
+                  <h2>Outbound packets &amp; network integrity</h2>
+                  <p id="guard-egress-sub">Every app sending data out right now, plus hosts-file hijack, DNS, and proxy checks.</p>
+                </div>
+                <span class="status-label" id="guard-egress-badge" data-tone="unknown">Waiting</span>
+              </div>
+              <div id="guard-egress-metrics" class="defense-metrics" hidden></div>
+              <div id="guard-egress-alerts" class="check-list"></div>
+              <div class="guard-subsection">
+                <h3>Apps sending outbound traffic right now</h3>
+                <div id="guard-egress-table" class="defense-table" hidden>
+                  <table>
+                    <caption class="sr-only">Apps sending outbound network traffic</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">App / Process</th>
+                        <th scope="col">Internet</th>
+                        <th scope="col">LAN</th>
+                        <th scope="col">Sample destinations</th>
+                        <th scope="col">Risk</th>
+                      </tr>
+                    </thead>
+                    <tbody id="guard-egress-tbody"></tbody>
+                  </table>
+                </div>
+                <p id="guard-egress-empty" class="empty">Run Machine Guard to map apps talking out.</p>
+              </div>
+            </article>
+
+            <article class="card" id="guard-section-watermarks">
+              <div class="section-heading">
+                <div>
+                  <h2>Hidden watermarks &amp; covert file inspector</h2>
+                  <p id="guard-watermarks-sub">Detect &amp; strip invisible Unicode watermarks, decoded Tag-block messages, BiDi Trojan Source overrides, tracking pixels, and hidden file payloads.</p>
+                </div>
+                <span class="status-label" id="guard-watermarks-badge" data-tone="unknown">Waiting</span>
+              </div>
+              <div id="guard-config-wm-list" class="check-list"></div>
+
+              <hr class="defense-divider">
+
+              <div class="wm-inspector">
+                <h3>Inspect any text, prompt, file, or folder</h3>
+                <p class="muted-note">100% local — nothing leaves your device. Paste suspicious text/code below or enter a local file/folder path (supports text, HTML/SVG beacons, PNG, JPEG, PDF &amp; xattrs).</p>
+                <div class="wm-inspector-grid">
+                  <div class="wm-pane">
+                    <label class="ai-field">
+                      <span>Paste text, code, email, or AI prompt</span>
+                      <textarea id="wm-text-input" rows="4" maxlength="200000" placeholder="Paste any text here to reveal invisible Unicode watermarks, zero-width chars, hidden Tag messages, or BiDi overrides…"></textarea>
+                    </label>
+                    <div class="finding-actions">
+                      <button type="button" class="button button-primary button-small" id="wm-inspect-text-btn" disabled>Inspect pasted text</button>
+                      <button type="button" class="button button-secondary button-small" id="wm-copy-clean-btn" hidden>Copy cleaned text</button>
+                    </div>
+                  </div>
+                  <div class="wm-pane">
+                    <label class="ai-field">
+                      <span>Or inspect a local file or folder path</span>
+                      <input type="text" id="wm-path-input" class="sc-path-input" maxlength="400" placeholder="e.g. ~/Downloads or ~/Downloads/report.pdf">
+                    </label>
+                    <div class="finding-actions">
+                      <button type="button" class="button button-secondary button-small" id="wm-inspect-path-btn" disabled>Inspect file / folder</button>
+                    </div>
+                  </div>
+                </div>
+                <p class="notice" id="wm-inspector-notice" role="status" hidden></p>
+                <div id="wm-inspector-results" class="check-list"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
         <section class="view" id="checklist-view" aria-labelledby="page-title" hidden>
           <div class="card checklist-card">
             <div class="section-heading">
@@ -343,14 +484,26 @@
                 <h2>Device security checklist</h2>
                 <p id="checklist-subtitle">Scan results will appear here.</p>
               </div>
-              <div class="field">
-                <label for="check-filter">Show</label>
-                <select id="check-filter">
-                  <option value="all">All results</option>
-                  <option value="attention">Needs attention</option>
-                  <option value="secured">Secured</option>
-                  <option value="unknown">Unable to verify</option>
-                </select>
+              <div class="checklist-toolbar">
+                <div class="field">
+                  <label for="check-search">Search</label>
+                  <input type="text" id="check-search" class="check-search-input" maxlength="80" placeholder="Filter by keyword (ssh, outbound, watermark…)">
+                </div>
+                <div class="field">
+                  <label for="check-category">Category</label>
+                  <select id="check-category">
+                    <option value="all">All categories</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="check-filter">Show</label>
+                  <select id="check-filter">
+                    <option value="all">All results</option>
+                    <option value="attention">Needs attention</option>
+                    <option value="secured">Secured</option>
+                    <option value="unknown">Unable to verify</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div id="full-checklist" class="check-list"><p class="empty">Run a scan to review this device.</p></div>
@@ -395,13 +548,13 @@
               <div class="pentest-hero-main">
                 <div class="pentest-safety-pill">100% Local · Non-Destructive · Zero External Hosts</div>
                 <h2 id="pentest-verdict-title">Authorized Local Attack Simulator</h2>
-                <p id="pentest-verdict-summary">Safely probes your own device across 6 real attacker techniques (Wi-Fi port exposure, infostealer secret harvest, startup backdoors, PATH hijacks, firewall boundaries, and a live tamper canary) to prove your defenses hold.</p>
+                <p id="pentest-verdict-summary">Safely probes your own device across 8 real attacker techniques (Wi-Fi port exposure, infostealer secret harvest, startup backdoors, PATH hijacks, firewall boundaries, outbound packet &amp; proxy leaks, remote intruders/watermarks, and a live tamper canary) to prove your defenses hold.</p>
                 <div class="pentest-hero-actions">
                   <button type="button" class="button button-protect-glow" id="pentest-lab-fix-all" hidden>
                     <span class="icon icon-defend" aria-hidden="true"></span>
                     <span id="pentest-lab-fix-all-label">Fix &amp; Harden All</span>
                   </button>
-                  <button type="button" class="button button-primary" id="run-pentest-full" disabled>Run Full Self-Pen-Test (6 Probes)</button>
+                  <button type="button" class="button button-primary" id="run-pentest-full" disabled>Run Full Self-Pen-Test (8 Probes)</button>
                   <span class="pentest-ran-at" id="pentest-ran-at">Not run yet on this session</span>
                 </div>
               </div>
@@ -426,7 +579,7 @@
                 <p id="pentest-probes-note">Switch between Everyday view and Technical view above to inspect plain-English impact or MITRE ATT&amp;CK probes.</p>
               </div>
               <div class="check-list" id="pentest-list">
-                <p class="empty">Click “Run Full Self-Pen-Test” to safely test all 6 attack vectors against this device.</p>
+                <p class="empty">Click “Run Full Self-Pen-Test” to safely test all 8 attack vectors against this device.</p>
               </div>
             </div>
           </div>
@@ -817,7 +970,7 @@
       <div class="mission-stage">
         <div class="mission-stage-top">
           <span class="mission-badge"><span class="mission-dot" aria-hidden="true"></span><span id="pentest-modal-badge">Self-Pen-Test Simulation</span></span>
-          <span class="mission-counter" id="pentest-modal-counter">0 / 6 probes</span>
+          <span class="mission-counter" id="pentest-modal-counter">0 / 8 probes</span>
         </div>
         <div class="mission-orb-wrap">
           <div class="mission-orb" aria-hidden="true">
@@ -951,7 +1104,7 @@
   </dialog>
   <dialog class="dialog whats-new-dialog" id="whats-new-dialog" aria-labelledby="whats-new-title">
     <div class="whats-new-head">
-      <span class="whats-new-pill" id="whats-new-version">Wardr v0.4.7</span>
+      <span class="whats-new-pill" id="whats-new-version">Wardr v0.5.0</span>
       <h2 id="whats-new-title">What’s New in Wardr</h2>
       <p id="whats-new-summary">Security upgrades, new protections, and improvements in this release.</p>
     </div>

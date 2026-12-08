@@ -6,6 +6,7 @@ let token = launchToken();
 const launchInstruction = "Open the launch link printed by Wardr to access this dashboard.";
 const views = {
   overview: ["Overview", "Real-time protection, active threats, and security checklist for this device."],
+  guard: ["Machine Guard", "Check who is on your machine, hunt hidden scripts, inspect hidden watermarks, and watch outbound packets."],
   checklist: ["Checklist", "Visual status of every check Wardr can verify and secure on this device."],
   defense: ["Defense", "See exactly what Wardr protects against, run safe self-pen-tests, and inspect local evidence."],
   events: ["Events", "Live activity and changes observed by Wardr's continuous scanner."],
@@ -46,6 +47,14 @@ const state = {
   data: null,
   view: "overview",
   overviewFilter: "all",
+  checkSearch: "",
+  checkCategory: "all",
+  guard: null,
+  pendingGuard: false,
+  guardNotice: null,
+  wmInspectResult: null,
+  wmInspectNotice: null,
+  pendingWmInspect: false,
   defense: null,
   defenseTab: "matrix",
   audienceMode: initialAudienceMode(),
@@ -104,6 +113,7 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 const numberFormat = new Intl.NumberFormat();
 let refreshRequest;
 let defenseRequest;
+let guardRequest;
 let updateRequest;
 let defenseRefreshed = 0;
 let pollTimer;
@@ -223,7 +233,7 @@ function selectView(steered = false) {
     element("main").focus();
     window.scrollTo(0, 0);
   }
-  element("header-actions").hidden = selected === "overview" || selected === "defense";
+  element("header-actions").hidden = selected === "overview" || selected === "defense" || selected === "guard";
 }
 
 function renderConnection() {
@@ -314,6 +324,24 @@ function renderControls() {
   }
   element("mission-fix-all").disabled = !state.connected || scanning || fixing;
   element("vrep-fix-all").disabled = !state.connected || scanning || fixing;
+  const guardBusy = !state.connected || state.pendingGuard || state.guard?.running === true;
+  if (element("overview-guard-run")) {
+    element("overview-guard-run").disabled = guardBusy;
+    setText("overview-guard-run", state.pendingGuard ? "Sweeping…" : "Sweep now");
+  }
+  if (element("guard-run-btn")) {
+    element("guard-run-btn").disabled = guardBusy;
+    setText("guard-run-btn", state.pendingGuard ? "Running Machine Guard…" : "Run Full Guard Sweep");
+  }
+  const wmBusy = !state.connected || state.pendingWmInspect;
+  if (element("wm-inspect-text-btn")) {
+    element("wm-inspect-text-btn").disabled = wmBusy;
+    setText("wm-inspect-text-btn", state.pendingWmInspect ? "Inspecting…" : "Inspect pasted text");
+  }
+  if (element("wm-inspect-path-btn")) {
+    element("wm-inspect-path-btn").disabled = wmBusy;
+    setText("wm-inspect-path-btn", state.pendingWmInspect ? "Inspecting…" : "Inspect file / folder");
+  }
   renderDefenseControls();
   renderUpdates();
 }
@@ -900,11 +928,39 @@ function showScan(scan) {
     : "Complete a device scan to generate your visual Red / Amber / Green report.");
 
   const filter = element("check-filter").value;
-  const shown = filter === "attention" ? attention
+  const catSelect = element("check-category");
+  if (catSelect) {
+    const categories = [...new Set(checks.map((c) => c.category || "Security"))].sort();
+    const prevCat = state.checkCategory;
+    const opts = ["all", ...categories];
+    replaceWhenChanged(catSelect, opts, () => {
+      catSelect.replaceChildren(
+        ...opts.map((cat) => {
+          const opt = make("option", "", cat === "all" ? "All categories" : cat);
+          opt.value = cat;
+          return opt;
+        })
+      );
+      catSelect.value = opts.includes(prevCat) ? prevCat : "all";
+    });
+  }
+  const baseShown = filter === "attention" ? attention
     : filter === "secured" ? addressed
     : filter === "unknown" ? unknown
     : checks;
-  const empty = filter === "attention" ? "No checks flagged for action in this scan."
+  const q = (state.checkSearch || "").trim().toLowerCase();
+  const catFilter = state.checkCategory || "all";
+  const shown = baseShown.filter((check) => {
+    if (catFilter !== "all" && (check.category || "Security") !== catFilter) return false;
+    if (!q) return true;
+    const hay = [check.title, check.id, check.category, check.evidence, check.risk, check.remediation]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+  const empty = (q || catFilter !== "all") ? "No checks match your current search or category filter."
+    : filter === "attention" ? "No checks flagged for action in this scan."
     : filter === "secured" ? "No checks are marked secured yet."
     : filter === "unknown" ? "No checks are marked unable to verify."
     : "No checks were recorded in this scan.";
@@ -1527,6 +1583,7 @@ function renderStatus(data) {
   setText("device-os", [data.host.os, data.host.version].filter(Boolean).join(" "));
   setText("workspace-mode", data.offline ? "Offline mode" : "Local protection");
   showPosture(data);
+  showOverviewGuard(data.guard);
   renderWorkflowStage(data);
   if (element("visual-report-dialog").open) renderVisualReportModal(data);
   showThreats(data.threats, data.monitoring);
@@ -1611,6 +1668,7 @@ async function poll() {
     || state.defense?.pentest?.fix_running || state.pendingPentestFix
   );
   if (state.view === "defense" && state.connected) await refreshDefense(pentestActive);
+  if (state.view === "guard" && state.connected) await refreshGuard();
   if (element("updates-dialog").open && updateWorking()) await refreshUpdates();
   if (generation !== pollGeneration || state.needsLaunch) return;
   const busy = state.awaitingSso
@@ -4016,10 +4074,405 @@ element("update-action").addEventListener("click", runUpdateCommand);
 for (const button of document.querySelectorAll("[data-report]")) {
   button.addEventListener("click", openReport);
 }
+function verdictTone(verdict) {
+  if (verdict === "green") return "pass";
+  if (verdict === "red") return "high";
+  if (verdict === "amber") return "medium";
+  return "unknown";
+}
+
+function buildPillarButton(pillar) {
+  const btn = make("button", "guard-pillar");
+  btn.type = "button";
+  btn.dataset.verdict = pillar.verdict || "pending";
+  btn.dataset.pillarTarget = pillar.id || "";
+  const top = make("div", "guard-pillar-top");
+  top.append(
+    make("span", "guard-pillar-q", pillar.question || ""),
+    statusBadge(pillar.status_label || "Checking", verdictTone(pillar.verdict))
+  );
+  btn.append(
+    top,
+    make("h3", "", pillar.title || ""),
+    make("p", "guard-pillar-headline", pillar.headline || ""),
+    make("p", "guard-pillar-detail", pillar.detail || "")
+  );
+  btn.addEventListener("click", () => {
+    const targetSection = "guard-section-" + pillar.id;
+    if (state.view !== "guard") {
+      window.location.hash = "#guard";
+      selectView(true);
+      renderGuard();
+      refreshGuard();
+    }
+    window.setTimeout(() => {
+      const node = element(targetSection);
+      if (node) node.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+  });
+  return btn;
+}
+
+function showOverviewGuard(guard) {
+  const card = element("guard-pulse-card");
+  const grid = element("overview-guard-grid");
+  if (!card || !grid) return;
+  const pillars = guard?.pillars || [];
+  card.dataset.verdict = guard?.overall_verdict || "pending";
+  setText("guard-pulse-subtitle", guard?.overall_summary || "Instant answers on intruders, hidden scripts, invisible watermarks, and outbound packets.");
+  replaceWhenChanged(grid, pillars, () => {
+    if (!pillars.length) {
+      grid.replaceChildren(make("p", "empty", guard?.running ? "Running Machine Guard sweep…" : "Click “Sweep now” or run a scan to inspect intruders, hidden scripts, watermarks, and outbound packets."));
+      return;
+    }
+    grid.replaceChildren(...pillars.map(buildPillarButton));
+  });
+}
+
+function guardRow(title, badgeText, badgeTone, meta, codeSnippet = "") {
+  const row = make("div", "guard-item-row");
+  const head = make("div", "guard-item-head");
+  head.append(make("span", "guard-item-title", title), statusBadge(badgeText, badgeTone));
+  row.append(head);
+  if (meta) row.append(make("p", "guard-item-meta", meta));
+  if (codeSnippet) row.append(make("div", "guard-item-code", codeSnippet));
+  return row;
+}
+
+function renderWatermarkInspector() {
+  const notice = element("wm-inspector-notice");
+  const list = element("wm-inspector-results");
+  const copyBtn = element("wm-copy-clean-btn");
+  if (!notice || !list || !copyBtn) return;
+
+  notice.hidden = !state.wmInspectNotice;
+  if (state.wmInspectNotice) {
+    notice.dataset.tone = state.wmInspectNotice.error ? "error" : "info";
+    notice.textContent = state.wmInspectNotice.text;
+  }
+
+  const res = state.wmInspectResult;
+  if (!res) {
+    copyBtn.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  const hasCleaned = res.mode === "text" && typeof res.cleaned_text === "string" && res.removed_invisible_chars > 0;
+  copyBtn.hidden = !hasCleaned;
+
+  const findings = res.findings || [];
+  if (!findings.length) {
+    const label = res.mode === "path"
+      ? "Scanned " + numberFormat.format(res.files_scanned || 0) + " file(s) in " + res.target
+      : "Inspected pasted text";
+    list.replaceChildren(
+      guardRow("Clean — no hidden watermarks, invisible Unicode, or covert payloads found", "Clean", "pass", label)
+    );
+    return;
+  }
+  const rows = [];
+  if (res.decoded_hidden_tags) {
+    rows.push(guardRow("Decoded invisible Unicode Tag message", "Hidden Payload", "high", "This hidden ASCII text was smuggled inside invisible U+E0000 characters:", res.decoded_hidden_tags));
+  }
+  for (const item of findings.slice(0, 40)) {
+    const loc = item.source + (item.line ? " (line " + item.line + ")" : "");
+    rows.push(guardRow(item.title, capitalized(item.severity || "medium"), item.severity || "medium", loc + " — " + (item.detail || "")));
+  }
+  list.replaceChildren(...rows);
+}
+
+function renderGuard() {
+  const hero = element("guard-hero");
+  if (!hero) return;
+  const notice = element("guard-notice");
+  const errMsg = state.guardNotice || (state.guard?.error ? { text: state.guard.error, error: true } : null);
+  notice.hidden = !errMsg;
+  if (errMsg) {
+    notice.dataset.tone = errMsg.error ? "error" : "info";
+    notice.textContent = errMsg.text;
+  }
+
+  const result = state.guard?.result;
+  if (!result) {
+    hero.dataset.verdict = "pending";
+    const badge = element("guard-hero-badge");
+    badge.dataset.tone = "unknown";
+    badge.textContent = state.pendingGuard ? "Sweeping…" : "Ready";
+    setText("guard-checked-at", state.pendingGuard ? "Scanning…" : "Not run yet");
+    renderWatermarkInspector();
+    return;
+  }
+
+  hero.dataset.verdict = result.overall_verdict || "pending";
+  const heroBadge = element("guard-hero-badge");
+  heroBadge.dataset.tone = verdictTone(result.overall_verdict);
+  heroBadge.textContent = result.overall_verdict === "green" ? "All clear" : result.overall_verdict === "red" ? "Action needed" : "Review";
+  setText("guard-hero-title", result.overall_headline || "Machine Guard summary");
+  setText("guard-hero-summary", result.overall_summary || "");
+  setText("guard-checked-at", result.checked_at ? "Checked " + humanDate(result.checked_at) : "Checked just now");
+
+  const grid = element("guard-pillar-grid");
+  replaceWhenChanged(grid, result.pillars || [], () => {
+    grid.replaceChildren(...(result.pillars || []).map(buildPillarButton));
+  });
+
+  // 1. Intruders
+  const intr = result.intruders || {};
+  const intrBadge = element("guard-intruders-badge");
+  intrBadge.dataset.tone = verdictTone(intr.verdict);
+  intrBadge.textContent = intr.verdict === "green" ? "Clear" : intr.verdict === "red" ? "Alert" : "Review";
+  const intrRows = [];
+  for (const s of intr.remote_sessions || []) {
+    intrRows.push(guardRow("Active remote login: " + s.user, "Remote Session", "high", "Terminal " + s.tty + " from " + (s.remote_host || "remote host") + (s.started ? " · " + s.started : "")));
+  }
+  for (const t of intr.remote_tools || []) {
+    intrRows.push(guardRow(t.name + " (" + t.kind + ")", capitalized(t.severity || "medium"), t.severity || "medium", t.detail || ("PID " + t.pid)));
+  }
+  for (const u0 of intr.extra_uid0_accounts || []) {
+    intrRows.push(guardRow("Unexpected root-equivalent UID-0 account: " + u0, "Critical", "critical", "Non-root account with UID 0 has full superuser access."));
+  }
+  if (!intrRows.length) {
+    const localCount = intr.summary?.total_sessions || 0;
+    intrRows.push(guardRow("Only local activity detected — no remote intruders or remote-control tools", "All clear", "pass", plural(localCount, "local session") + " · 0 remote desktop/screen-sharing or reverse-tunnel apps running."));
+  }
+  element("guard-intruders-list").replaceChildren(...intrRows);
+
+  const sshKeys = intr.ssh_authorized_keys?.keys || [];
+  const sshRows = sshKeys.map((k) => guardRow(
+    k.comment || k.type,
+    k.has_forced_command ? "Forced Command!" : k.type === "ssh-dss" ? "Weak DSA" : "Authorized",
+    k.has_forced_command ? "high" : k.type === "ssh-dss" ? "medium" : "pass",
+    k.file + " line " + k.line + " · " + k.type
+  ));
+  element("guard-ssh-keys-list").replaceChildren(
+    ...(sshRows.length ? sshRows : [guardRow("No remote SSH keys authorized", "Locked down", "pass", "No public keys are listed in ~/.ssh/authorized_keys.")])
+  );
+
+  // 2. Hidden scripts & stealth processes
+  const scr = result.scripts || {};
+  const scrBadge = element("guard-scripts-badge");
+  scrBadge.dataset.tone = verdictTone(scr.verdict);
+  scrBadge.textContent = scr.verdict === "green" ? "Clean" : scr.verdict === "red" ? "Alert" : "Review";
+  const sSum = scr.summary || {};
+  metricList("guard-scripts-metrics", [
+    [numberFormat.format(sSum.rc_files_scanned || 0), "Shell profiles"],
+    [numberFormat.format(sSum.cron_jobs_seen || 0), "Cron jobs"],
+    [numberFormat.format(sSum.launch_plists_scanned || 0), "Startup agents"],
+    [numberFormat.format(sSum.git_hooks_scanned || 0), "Git hooks"],
+    [numberFormat.format(sSum.processes_inspected || 0), "Live processes"],
+  ]);
+  const scrRows = [];
+  for (const item of [...(scr.process_findings || []), ...(scr.persistence_findings || [])]) {
+    scrRows.push(guardRow(
+      item.title,
+      capitalized(item.severity || "medium"),
+      item.severity || "medium",
+      item.category + " · " + item.source + (item.line ? " (line " + item.line + ")" : ""),
+      item.snippet || ""
+    ));
+  }
+  element("guard-scripts-list").replaceChildren(
+    ...(scrRows.length ? scrRows : [guardRow("No hidden scripts, malicious cron jobs, or stealth processes detected", "Clean", "pass", "Shell startup files, scheduled tasks, startup agents, git hooks, and live processes look normal.")])
+  );
+
+  // 3. Outbound packets & network integrity
+  const eg = result.egress || {};
+  const egBadge = element("guard-egress-badge");
+  egBadge.dataset.tone = verdictTone(eg.verdict);
+  egBadge.textContent = eg.verdict === "green" ? "Normal" : eg.verdict === "red" ? "Alert" : "Review";
+  const eSum = eg.summary || {};
+  metricList("guard-egress-metrics", [
+    [numberFormat.format(eSum.active_apps_count || 0), "Apps talking out"],
+    [numberFormat.format(eSum.public_connections || 0), "Internet sockets"],
+    [numberFormat.format(eSum.lan_connections || 0), "LAN sockets"],
+    [numberFormat.format(eSum.suspicious_count || 0), "Suspicious alerts"],
+    [eSum.proxy_active ? "Active" : "None", "Traffic proxy"],
+  ]);
+  const egAlertRows = [];
+  for (const a of eg.alerts || []) {
+    egAlertRows.push(guardRow(a.title, capitalized(a.severity || "high"), a.severity || "high", (a.plain_reason || "") + (a.remediation ? " " + a.remediation : "")));
+  }
+  for (const h of eg.hosts?.suspicious_redirects || []) {
+    egAlertRows.push(guardRow("Hosts file hijack: " + h.domain + " → " + h.target, "High", "high", h.reason));
+  }
+  if (eg.proxy?.active) {
+    const srcs = [...(eg.proxy.os_proxies || []), ...(eg.proxy.env_proxies || [])].map((p) => p.source + ": " + p.value);
+    for (const pac of eg.proxy.pac_urls || []) srcs.push("PAC: " + pac);
+    egAlertRows.push(guardRow("Active traffic proxy configured", "Review", "medium", srcs.join(" · ")));
+  }
+  if (!egAlertRows.length) {
+    const dnsStr = (eg.dns_servers || []).slice(0, 3).join(", ") || "system default";
+    egAlertRows.push(guardRow("No suspicious outbound shells, hosts hijacks, or hidden proxies", "Clean", "pass", "DNS resolvers: " + dnsStr + " · System hosts file has no security-domain redirects."));
+  }
+  element("guard-egress-alerts").replaceChildren(...egAlertRows);
+
+  const apps = eg.apps || [];
+  element("guard-egress-table").hidden = !apps.length;
+  element("guard-egress-empty").hidden = apps.length > 0;
+  if (apps.length) {
+    element("guard-egress-tbody").replaceChildren(...apps.slice(0, 30).map((app) => {
+      const tr = make("tr");
+      const dests = (app.sample_destinations || []).slice(0, 3).join(", ") || "—";
+      const riskTone = app.risk === "high" ? "high" : app.risk === "medium" ? "medium" : "pass";
+      const riskLabel = app.risk === "high" ? "Suspicious" : app.risk === "medium" ? "Review" : "Normal";
+      const tdBadge = make("td");
+      tdBadge.append(statusBadge(riskLabel, riskTone));
+      tr.append(
+        make("td", "", app.process),
+        make("td", "", numberFormat.format(app.public_count || 0)),
+        make("td", "", numberFormat.format(app.lan_count || 0)),
+        make("td", "", dests),
+        tdBadge
+      );
+      return tr;
+    }));
+  }
+
+  // 4. Config watermarks
+  const wm = result.watermarks || {};
+  const wmBadge = element("guard-watermarks-badge");
+  wmBadge.dataset.tone = verdictTone(wm.verdict);
+  wmBadge.textContent = wm.verdict === "green" ? "Clean" : wm.verdict === "red" ? "Alert" : "Review";
+  const wmRows = (wm.findings || []).map((f) => guardRow(
+    f.title,
+    capitalized(f.severity || "medium"),
+    f.severity || "medium",
+    f.source + (f.line ? " (line " + f.line + ")" : "") + " — " + (f.detail || "")
+  ));
+  element("guard-config-wm-list").replaceChildren(
+    ...(wmRows.length ? wmRows : [guardRow("Core shell, SSH & AI configs are free of hidden watermarks", "Clean", "pass", "Scanned " + numberFormat.format(wm.files_scanned || 0) + " config file(s) for zero-width chars, Unicode tags, BiDi overrides, and hidden xattrs.")])
+  );
+  renderWatermarkInspector();
+}
+
+async function refreshGuard() {
+  if (!state.connected) return;
+  if (!guardRequest) {
+    guardRequest = request("/api/guard")
+      .then((data) => {
+        state.guard = data;
+        renderGuard();
+        if (!data.result && !data.running && !state.pendingGuard) {
+          runGuardSweep();
+        }
+      }, () => {})
+      .finally(() => { guardRequest = null; });
+  }
+  return guardRequest;
+}
+
+async function runGuardSweep() {
+  if (!state.connected || state.pendingGuard) return;
+  state.pendingGuard = true;
+  state.guardNotice = null;
+  renderControls();
+  renderGuard();
+  try {
+    const result = await request("/api/guard/run", {});
+    state.guard = { running: false, error: null, result };
+    state.guardNotice = { text: "Machine Guard sweep complete — " + (result.overall_headline || "done."), error: false };
+    renderGuard();
+    await refreshAfterAction();
+  } catch (error) {
+    state.guardNotice = { text: errorText(error, "Machine Guard sweep could not complete."), error: true };
+    renderGuard();
+  } finally {
+    state.pendingGuard = false;
+    renderControls();
+  }
+}
+
+async function runWatermarkInspect(mode) {
+  if (!state.connected || state.pendingWmInspect) return;
+  const body = {};
+  if (mode === "text") {
+    const textVal = element("wm-text-input").value;
+    if (!textVal) {
+      state.wmInspectNotice = { text: "Paste some text, code, or an AI prompt above to inspect.", error: true };
+      renderWatermarkInspector();
+      return;
+    }
+    body.text = textVal;
+  } else {
+    const pathVal = element("wm-path-input").value.trim();
+    if (!pathVal) {
+      state.wmInspectNotice = { text: "Enter a local file or folder path (for example ~/Downloads) to inspect.", error: true };
+      renderWatermarkInspector();
+      return;
+    }
+    body.path = pathVal;
+  }
+  state.pendingWmInspect = true;
+  state.wmInspectNotice = null;
+  renderControls();
+  try {
+    const res = await request("/api/watermarks/inspect", body);
+    state.wmInspectResult = res;
+    if (res.clean) {
+      state.wmInspectNotice = { text: "All clear — zero hidden watermarks or covert payloads detected.", error: false };
+    } else {
+      state.wmInspectNotice = {
+        text: "Found " + plural(res.finding_count, "hidden watermark or stealth issue")
+          + (res.removed_invisible_chars ? " (" + res.removed_invisible_chars + " invisible char(s) ready to strip)." : "."),
+        error: false,
+      };
+    }
+  } catch (error) {
+    state.wmInspectResult = null;
+    state.wmInspectNotice = { text: errorText(error, "Could not inspect that input."), error: true };
+  } finally {
+    state.pendingWmInspect = false;
+    renderControls();
+    renderWatermarkInspector();
+  }
+}
+
+async function copyCleanedWatermarkText() {
+  const cleaned = state.wmInspectResult?.cleaned_text;
+  if (typeof cleaned !== "string") return;
+  try {
+    await navigator.clipboard.writeText(cleaned);
+    state.wmInspectNotice = { text: "Copied cleaned text with all invisible watermarks stripped to your clipboard.", error: false };
+  } catch {
+    element("wm-text-input").value = cleaned;
+    state.wmInspectNotice = { text: "Replaced the text box with the cleaned watermark-free version so you can copy it.", error: false };
+  }
+  renderWatermarkInspector();
+}
+
 element("check-filter").addEventListener("change", () => {
   if (state.data) showScan(state.data.scan);
   renderControls();
 });
+if (element("check-search")) {
+  element("check-search").addEventListener("input", (event) => {
+    state.checkSearch = event.target.value || "";
+    if (state.data) showScan(state.data.scan);
+    renderControls();
+  });
+}
+if (element("check-category")) {
+  element("check-category").addEventListener("change", (event) => {
+    state.checkCategory = event.target.value || "all";
+    if (state.data) showScan(state.data.scan);
+    renderControls();
+  });
+}
+if (element("overview-guard-run")) {
+  element("overview-guard-run").addEventListener("click", runGuardSweep);
+}
+if (element("guard-run-btn")) {
+  element("guard-run-btn").addEventListener("click", runGuardSweep);
+}
+if (element("wm-inspect-text-btn")) {
+  element("wm-inspect-text-btn").addEventListener("click", () => runWatermarkInspect("text"));
+}
+if (element("wm-inspect-path-btn")) {
+  element("wm-inspect-path-btn").addEventListener("click", () => runWatermarkInspect("path"));
+}
+if (element("wm-copy-clean-btn")) {
+  element("wm-copy-clean-btn").addEventListener("click", copyCleanedWatermarkText);
+}
 element("cancel-fix").addEventListener("click", () => element("fix-dialog").close());
 element("confirm-fix").addEventListener("click", confirmFix);
 element("fix-dialog").addEventListener("close", () => { state.fixId = null; });
@@ -4050,6 +4503,9 @@ window.addEventListener("hashchange", () => {
   if (state.view === "defense") {
     renderDefense();
     refreshDefense();
+  } else if (state.view === "guard") {
+    renderGuard();
+    refreshGuard();
   }
 });
 document.addEventListener("visibilitychange", () => {

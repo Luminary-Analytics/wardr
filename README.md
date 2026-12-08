@@ -58,12 +58,12 @@ To install from the wheel, use Python 3.11 or later and run these commands
 from your downloads folder. [Set up pipx](https://pipx.pypa.io/stable/)
 
 ```console
-pipx install ./wardr-0.4.2-py3-none-any.whl
+pipx install ./wardr-0.5.0-py3-none-any.whl
 wardr
 ```
 
 To upgrade from v0.2.0, close Wardr, download the latest wheel, and run
-`pipx install --force ./wardr-0.4.2-py3-none-any.whl` once. Launch Wardr again
+`pipx install --force ./wardr-0.5.0-py3-none-any.whl` once. Launch Wardr again
 as the account whose security settings you want to check.
 
 ## Dashboard
@@ -75,18 +75,34 @@ while the dashboard service runs. Select **Run scan** to pick **Light**,
 warnings, and one-click **Fix & Protect All**.
 
 - **Overview & Visual Security Report** provides a Red / Amber / Green Shield
-  verdict, continuous sweeping radar, active threats panel, Protection Coverage
-  meter (with transparent **Queued · Pending restart** and **Mark handled**
-  dispositions), **3-Tier AI Protection** (Tier 1 Always-On Local Radar, Tier 2
-  Free Cloud AI Offload with local PII redaction, and Tier 3 Heavy Local AI via
-  Ollama), and an interactive printable RAG Visual Security Report.
-- **Defense — What We Defend & Pen-Test Lab** combines a **Dual-View Threat
-  Defense Matrix** (toggle between **Everyday view** and **Technical view** with
-  MITRE ATT&CK / OWASP mappings) and an **Authorized Local Self-Pen-Test Lab**
-  that runs 6 strictly local, non-destructive probes (exposed AI/database ports,
-  infostealer secret-permission harvest, startup backdoors, `$PATH` hijacks,
-  firewall boundaries, and a live SHA-256 tamper & threat-hunting canary) with
-  Kill-Chain Attack Path analysis and one-click **Fix & Harden All**.
+  verdict, continuous sweeping radar, **4-Pillar Machine Safety Pulse** (instant
+  answers on intruders, hidden scripts, invisible watermarks, and outbound
+  packets), active threats panel, Protection Coverage meter (with transparent
+  **Queued · Pending restart** and **Mark handled** dispositions), **3-Tier AI
+  Protection** (Tier 1 Always-On Local Radar, Tier 2 Free Cloud AI Offload with
+  local PII redaction, and Tier 3 Heavy Local AI via Ollama), and an interactive
+  printable RAG Visual Security Report.
+- **Machine Guard** provides a dedicated real-time inspector answering four
+  everyday safety questions: **Who's on my machine?** (active remote sessions,
+  remote-control/RMM/screen-sharing tools, reverse tunnels, `~/.ssh/authorized_keys`
+  hooks, and UID-0 accounts), **Hidden scripts & live processes** (shell profiles,
+  cron jobs, LaunchAgents/startup, git hooks, and stealth/reverse-shell/miner
+  processes), **Outbound packets & network integrity** (live "Apps sending
+  outbound traffic right now" table, reverse-shell/C2/miner egress watch,
+  `/etc/hosts` hijack detection, DNS & proxy checks), and an interactive **Hidden
+  Watermark & Covert File Inspector** (paste any text/prompt or inspect a local
+  file/folder for invisible Unicode tags, BiDi Trojan Source overrides,
+  zero-width watermarks, tracking pixels, PNG/JPEG/PDF polyglot payloads, and
+  hidden xattrs—with 1-click watermark-stripped copy).
+- **Defense — What We Defend & Pen-Test Lab** combines an **8-Domain Dual-View
+  Threat Defense Matrix** (toggle between **Everyday view** and **Technical
+  view** with MITRE ATT&CK / OWASP mappings) and an **Authorized Local
+  Self-Pen-Test Lab** that runs 8 strictly local, non-destructive probes
+  (exposed AI/database ports, infostealer secret-permission harvest, startup
+  backdoors, `$PATH` hijacks, firewall boundaries, outbound packet & proxy
+  leaks, remote intruders/hidden scripts/watermarks, and a live SHA-256 tamper
+  & threat-hunting canary) with 4 Kill-Chain Attack Paths and one-click **Fix &
+  Harden All**.
 - **Defense — Software & Supply-Chain Scanner** scans local repositories,
   lockfiles, global npm modules, and runtimes for **30+ compromised npm packages**
   (including 2025 waves like `nx`, `chalk`/`debug`, `@ctrl/tinycolor`),
@@ -99,9 +115,10 @@ warnings, and one-click **Fix & Protect All**.
   explicit Privacy Policy / Terms consent, strictly opt-in redacted telemetry
   with live payload preview, and a versioned **What's New?** modal after updates
   (plus `wardr serve --offline` for air-gapped security researchers).
-- **Checklist** shows the risk, evidence, and next step for each check,
-  including OS hardening, local credential permissions (`~/.ssh`, `~/.aws`,
-  `~/.kube`, `~/.gnupg`, `~/.docker`), and local AI/MCP security hygiene.
+- **Checklist** shows the risk, evidence, and next step for each check—with live
+  keyword search and category filtering—including OS hardening, Intruder Guard,
+  Stealth & Integrity, Outbound Egress, local credential permissions (`~/.ssh`,
+  `~/.aws`, `~/.kube`, `~/.gnupg`, `~/.docker`), and local AI/MCP security hygiene.
   Supported permission repairs on macOS and Linux show a dry-run diff preview,
   save an atomic rollback snapshot, and verify automatically after applying.
   Any failed finding also offers **Report to Wardr**, which strips hostnames,
@@ -166,6 +183,10 @@ runtime configuration, disable Ollama's cloud features in Ollama.
 ## Servers
 
 ```console
+wardr quick
+wardr guard
+wardr egress
+wardr watermarks ~/Downloads --clean-out /tmp/clean.txt
 wardr scan
 wardr exposure
 wardr surface
@@ -257,7 +278,7 @@ verifies downloads offline using PyCA cryptography without an OpenSSL
 command. [Release downloads](https://getwardr.com/#release)
 
 ```console
-wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.4.2-py3-none-any.whl
+wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.5.0-py3-none-any.whl
 ```
 
 See the [security policy](SECURITY.md) for private vulnerability reporting and

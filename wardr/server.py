@@ -150,7 +150,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
             return
         path = url.path
         if path in (
-            "/api/status", "/api/defense", "/api/local-ai", "/api/ai", "/api/update",
+            "/api/status", "/api/defense", "/api/guard", "/api/local-ai", "/api/ai", "/api/update",
             "/api/remediation", "/api/feed", "/api/legal", "/api/account/telemetry/preview", *REPORTS,
         ) and not self._access_granted():
             self._json(HTTPStatus.FORBIDDEN, {"error": "Open the launch link printed by Wardr to access this dashboard."})
@@ -163,6 +163,8 @@ class DashboardRequest(BaseHTTPRequestHandler):
             self._json(HTTPStatus.OK, self.server.state.status())
         elif path == "/api/defense":
             self._json(HTTPStatus.OK, self.server.state.defense_status())
+        elif path == "/api/guard":
+            self._json(HTTPStatus.OK, self.server.state.guard_status())
         elif path == "/api/legal":
             self._json(HTTPStatus.OK, legal.legal_payload())
         elif path == "/api/account/telemetry/preview":
@@ -291,6 +293,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
         lengths = self.headers.get_all("Content-Length") or []
         maximum = (
             ASSESSMENT_UPLOAD_LIMIT if self.path == "/api/software/assess" else
+            300 * 1024 if self.path == "/api/watermarks/inspect" else
             48 * 1024 if self.path == "/api/report/submit" else
             8192 if self.path == "/api/report/preview" else
             2048
@@ -525,6 +528,24 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 else:
                     raise ValueError("Provide an optional local folder path to scan.")
                 self._json(HTTPStatus.OK, self.server.state.run_supply_chain_scan(custom_path=custom_path))
+            elif self.path == "/api/guard/run":
+                if not body:
+                    include_git = True
+                elif body.keys() == {"include_git_hooks"} and isinstance(body.get("include_git_hooks"), bool):
+                    include_git = body["include_git_hooks"]
+                else:
+                    raise ValueError("Invalid Machine Guard options.")
+                self._json(HTTPStatus.OK, self.server.state.run_guard(include_git_hooks=include_git))
+            elif self.path == "/api/watermarks/inspect":
+                if not body or not body.keys() <= {"text", "path"}:
+                    raise ValueError("Provide text or a local path to inspect.")
+                text_val = body.get("text")
+                path_val = body.get("path")
+                if text_val is not None and not isinstance(text_val, str):
+                    raise ValueError("text must be a string.")
+                if path_val is not None and (not isinstance(path_val, str) or len(path_val) > 512):
+                    raise ValueError("path must be a valid local path string.")
+                self._json(HTTPStatus.OK, self.server.state.inspect_watermarks(text=text_val, path=path_val))
             elif self.path == "/api/report/submit":
                 if body.keys() != {"payload"} or not isinstance(body.get("payload"), dict):
                     raise ValueError("Provide the reviewed redacted report payload.")

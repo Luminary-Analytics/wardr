@@ -808,7 +808,7 @@ def _linux_patches():
 
 def scan():
     """Return a JSON-compatible, timestamped snapshot of this host."""
-    from . import inventory, remediation
+    from . import guardian, inventory, remediation
 
     system = platform.system()
     if system == "Darwin":
@@ -832,6 +832,7 @@ def scan():
     else:
         os_version, checks = platform.release(), []
     checks.extend(inventory.scan_ai_surface())
+    checks.extend(guardian.guardian_checks())
     return {
         "platform": {"Darwin": "macOS"}.get(system, system),
         "os_version": os_version,

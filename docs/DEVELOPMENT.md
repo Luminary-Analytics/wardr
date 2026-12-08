@@ -53,7 +53,11 @@ connected, confirm readiness with `wardr model status`, and then start
 Wardr update downloads. Ollama manages the model files and can be configured
 to disable its cloud features. [Ollama offline settings](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 
-- `wardr scan --format json` exports a device, credential, and AI/MCP posture scan.
+- `wardr quick [--format text|json]` runs a fast, plain-English "Am I safe?" check combining OS posture and Machine Guard.
+- `wardr guard [--format text|json]` runs the 4-pillar Machine Guard (intruders & remote tools, hidden scripts & stealth processes, invisible config watermarks, and outbound traffic/hosts/proxy integrity).
+- `wardr egress` audits live outbound connections grouped by app, `/etc/hosts` redirects, active proxies, and DNS servers as JSON.
+- `wardr watermarks <path> [--clean-out <dest>]` scans a file or directory for invisible Unicode watermarks, decoded Tag-block payloads, Trojan Source BiDi overrides, tracking pixels, polyglot trailing bytes, and hidden xattrs, optionally writing a watermark-stripped copy.
+- `wardr scan --format json` exports a device, credential, Machine Guard, and AI/MCP posture scan.
 - `wardr exposure` lists the current local socket inventory as JSON.
 - `wardr surface` runs a non-destructive audit of exposed risky DB/AI ports and loopback TLS certificates.
 - `wardr inventory [--format cyclonedx]` runs an incremental zero-subprocess Auto-SBOM and AI surface audit.
@@ -81,12 +85,15 @@ python -m unittest discover -s tests -v
 uv build
 ```
 
-Unit and integration tests (86 tests across 14 modules) cover dashboard access,
-posture parsing and transactional rollback repair safety, socket-table and
-attack-surface auditing, incremental Auto-SBOM and AI/MCP checks, SHA-256 FIM,
-persistent baseline-drift hunting, Ed25519 Rapid-Defense Feeds, client-side
-report redaction, the self-hosted Threat Network clustering server, the Wardr
-Fleet RBAC control plane and agent, and the local-model interface. Release tests
+Unit and integration tests (163 tests across 22 modules) cover dashboard access,
+posture parsing and transactional rollback repair safety, Machine Guard
+(intruder/session/remote-tool auditing, hidden scripts & stealth processes,
+invisible Unicode/watermark & polyglot scanning, and outbound egress/hosts/proxy
+integrity), socket-table and attack-surface auditing, incremental Auto-SBOM and
+AI/MCP checks, SHA-256 FIM, persistent baseline-drift hunting, Ed25519
+Rapid-Defense Feeds, client-side report redaction, the self-hosted Threat
+Network clustering server, the Wardr Fleet RBAC control plane and agent, and the
+local-model interface. Release tests
 also exercise signature and artifact verification and installation eligibility.
 The native GitHub Actions job uses Python 3.11 on Ubuntu, macOS, and Windows. It
 exercises the CLI collectors and plan export, builds a wheel and source archive,

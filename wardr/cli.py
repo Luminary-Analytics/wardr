@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 
 from . import (
-    assessment, checks, exposure, feedback_loop, feeds, fim, fleet, fleet_agent, hunting, intel, inventory,
-    local_ai, remediation, reporting, service, surface, threat_network, updater,
+    assessment, checks, egress, exposure, feedback_loop, feeds, fim, fleet, fleet_agent, guardian, hunting, intel,
+    inventory, local_ai, remediation, reporting, service, surface, threat_network, updater, watermarks,
 )
 from .monitor import Monitor
 from .plan import build_plan, html_plan, prioritize_software, text_plan
@@ -51,6 +51,24 @@ def _parser() -> argparse.ArgumentParser:
 
     scan = commands.add_parser("scan", help="Run local checks and write a report to stdout.")
     scan.add_argument("--format", choices=("text", "json", "html"), default="text")
+    guard_cmd = commands.add_parser(
+        "guard",
+        help="Run the 4-pillar Machine Guard (intruders, hidden scripts, watermarks, outbound packets).",
+    )
+    guard_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    quick_cmd = commands.add_parser(
+        "quick",
+        help="Run a fast, plain-English 'Am I safe?' health check combining OS posture and Machine Guard.",
+    )
+    quick_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    commands.add_parser("egress", help="Audit active outbound connections, apps talking out, hosts file, DNS, and proxies.")
+    wm_cmd = commands.add_parser(
+        "watermarks",
+        help="Scan a file or folder for hidden Unicode watermarks, BiDi attacks, tracking pixels, and polyglot payloads.",
+    )
+    wm_cmd.add_argument("target", type=Path, help="Local file or folder to inspect.")
+    wm_cmd.add_argument("--clean-out", type=Path, default=None,
+                        help="Optional output path to save a watermark-stripped copy of a text file.")
     watch = commands.add_parser("watch", help="Monitor locally and emit each new event as one JSON line.")
     watch.add_argument("--interval", type=lambda value: _integer(value, 5, 3600), default=30,
                        help="Seconds between event polls. Default 30.")
@@ -272,6 +290,32 @@ def main(argv: list[str] | None = None) -> int:
             save_local_json(directory / "latest-scan.json", scan)
             render = {"text": text_report, "json": json_report, "html": html_report}[args.format]
             print(render(report_data(host_info(), scan)), end="")
+        elif args.command == "guard":
+            report = guardian.run_machine_guard()
+            save_local_json(directory / "latest-guard.json", report)
+            if args.format == "json":
+                print(json_report(report), end="")
+            else:
+                print(guardian.format_guard_text(report), end="")
+        elif args.command == "quick":
+            scan_res = checks.scan()
+            guard_res = guardian.run_machine_guard()
+            save_local_json(directory / "latest-scan.json", scan_res)
+            save_local_json(directory / "latest-guard.json", guard_res)
+            rdata = report_data(host_info(), scan_res)
+            if args.format == "json":
+                print(json_report({"posture": rdata["posture"], "guard": guard_res, "summary": rdata["summary"]}), end="")
+            else:
+                print(text_report(rdata), end="")
+                print()
+                print(guardian.format_guard_text(guard_res), end="")
+        elif args.command == "egress":
+            print(json_report(egress.collect_egress()), end="")
+        elif args.command == "watermarks":
+            if args.clean_out is not None:
+                print(json_report(watermarks.clean_file_copy(args.target, args.clean_out)), end="")
+            else:
+                print(json_report(watermarks.inspect_path(args.target)), end="")
         elif args.command == "watch":
             _watch(directory, args.interval)
         elif args.command == "advisories":

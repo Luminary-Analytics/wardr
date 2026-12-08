@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import account, actions, ai_tiers, assessment, changelog, checks, exposure, feeds, fim, hunting, intel, inventory, legal, local_ai, pentest, remediation, reporting, supply_chain, surface
+from . import account, actions, ai_tiers, assessment, changelog, checks, egress, exposure, feeds, fim, guardian, hunting, intel, inventory, legal, local_ai, pentest, remediation, reporting, supply_chain, surface, watermarks
 from .monitor import Monitor
 from .plan import build_plan, prioritize_software
 from .report import SEVERITIES, assess_posture
@@ -41,6 +41,7 @@ SCAN_PROFILES = {
         "recommended": True,
         "checks_included": [
             "All Light scan OS & credential posture checks",
+            "Machine Guard: intruders, remote apps, hidden scripts, watermarks & outbound traffic",
             "Local network exposure (listening TCP/UDP sockets & owners)",
             "File Integrity Monitoring (SHA-256 baseline check)",
         ],
@@ -231,6 +232,7 @@ class WardrState:
         self.pentest_path = directory / "latest-pentest.json"
         self.pentest_dispositions_path = directory / "pentest-dispositions.json"
         self.supply_chain_path = directory / "latest-supply-chain.json"
+        self.guard_path = directory / "latest-guard.json"
         self.ui_state_path = directory / "ui-state.json"
         self.host = host_info()
         self.offline = offline
@@ -258,6 +260,8 @@ class WardrState:
         self._pentest_fix_batch: dict | None = None
         self._supply_chain_running = False
         self._supply_chain_error = None
+        self._guard_running = False
+        self._guard_error = None
         self._advisory_running = False
         self._advisory_error = None
         self._exposure_running = False
@@ -280,6 +284,8 @@ class WardrState:
         self._pentest = saved_pentest if isinstance(saved_pentest, dict) and isinstance(saved_pentest.get("tests"), list) else None
         saved_sc = read_local_json(self.supply_chain_path, 2 * 1024 * 1024)
         self._supply_chain = saved_sc if isinstance(saved_sc, dict) and isinstance(saved_sc.get("findings"), list) else None
+        saved_guard = read_local_json(self.guard_path, 2 * 1024 * 1024)
+        self._guard = saved_guard if isinstance(saved_guard, dict) and isinstance(saved_guard.get("pillars"), list) else None
         ui_state = read_local_json(self.ui_state_path, 32 * 1024) or {}
         self._last_seen_version = ui_state.get("last_seen_version") if isinstance(ui_state.get("last_seen_version"), str) else None
         self._advisories = intel.advisory_status(directory)
@@ -538,6 +544,30 @@ class WardrState:
         monitoring_payload = {**monitoring_status, "events": (monitoring_status.get("events") or [])[:100]}
         with self._lock:
             last_seen = self._last_seen_version
+            guard_snap = self._guard
+            guard_running = self._guard_running
+            guard_error = self._guard_error
+        guard_summary = (
+            {
+                "running": guard_running,
+                "error": guard_error,
+                "checked_at": guard_snap.get("checked_at"),
+                "overall_verdict": guard_snap.get("overall_verdict"),
+                "overall_headline": guard_snap.get("overall_headline"),
+                "overall_summary": guard_snap.get("overall_summary"),
+                "pillars": guard_snap.get("pillars") or [],
+            }
+            if isinstance(guard_snap, dict)
+            else {
+                "running": guard_running,
+                "error": guard_error,
+                "checked_at": None,
+                "overall_verdict": "pending",
+                "overall_headline": "Waiting for Machine Guard sweep",
+                "overall_summary": "Checks intruders, hidden scripts, watermarks, and outbound packets.",
+                "pillars": [],
+            }
+        )
         return {
             "host": self.host,
             "account": self.accounts.status(),
@@ -547,11 +577,59 @@ class WardrState:
             "fix_batch": fix_batch,
             "posture": posture,
             "threats": threats,
+            "guard": guard_summary,
             "ai": ai_info,
             "monitoring": monitoring_payload,
             "intel": advisories,
             "offline": self.offline,
         }
+
+    def guard_status(self) -> dict:
+        with self._lock:
+            return {
+                "running": self._guard_running,
+                "error": self._guard_error,
+                "result": self._guard,
+            }
+
+    def run_guard(self, *, include_git_hooks: bool = True) -> dict:
+        with self._lock:
+            if self._guard_running:
+                raise BusyError("A Machine Guard sweep is already running.")
+            self._guard_running = True
+            self._guard_error = None
+        try:
+            result = guardian.run_machine_guard(include_git_hooks=include_git_hooks)
+            with self._lock:
+                self._guard = result
+            try:
+                save_local_json(self.guard_path, result)
+            except OSError:
+                pass
+            return result
+        except Exception as exc:
+            with self._lock:
+                self._guard_error = "Machine Guard sweep could not complete."
+            raise ValueError(str(exc)) from exc
+        finally:
+            with self._lock:
+                self._guard_running = False
+
+    def inspect_watermarks(self, *, text: str | None = None, path: str | None = None) -> dict:
+        if text is not None:
+            if not isinstance(text, str) or not text:
+                raise ValueError("Paste text or enter a local file/folder path to inspect.")
+            if len(text) > 256 * 1024:
+                raise ValueError("Pasted text exceeds the 256 KiB inspection limit.")
+            return {"mode": "text", **watermarks.inspect_text(text, source_label="Pasted text")}
+        if path is not None and path.strip():
+            candidate = Path(path.strip()).expanduser()
+            try:
+                resolved = candidate.resolve(strict=True)
+            except OSError as exc:
+                raise ValueError("Choose an existing local file or folder to inspect.") from exc
+            return {"mode": "path", **watermarks.inspect_path(resolved)}
+        raise ValueError("Paste text or provide a local file/folder path to inspect for hidden watermarks.")
 
     def mark_whats_new_seen(self) -> dict:
         version = changelog.current_release()["version"]
@@ -1119,6 +1197,7 @@ class WardrState:
         ]
         if profile in ("medium", "heavy"):
             steps.extend([
+                {"id": "guard", "label": "Intruders, hidden scripts, watermarks & outbound traffic", "status": "pending", "detail": "Waiting…"},
                 {"id": "exposure", "label": "Live network ports & listening services", "status": "pending", "detail": "Waiting…"},
                 {"id": "fim", "label": "File integrity verification (SHA-256)", "status": "pending", "detail": "Waiting…"},
                 {"id": "threats", "label": "Active threat-hunting correlation", "status": "pending", "detail": "Waiting…"},
@@ -1208,6 +1287,27 @@ class WardrState:
             self._update_scan_step("credentials", *summarize_group(cred_checks, "credentials & AI tools"))
 
             if profile in ("medium", "heavy"):
+                self._update_scan_step("guard", "running", "Checking active sessions, hidden scripts, watermarks & outbound traffic…")
+                try:
+                    guard_res = guardian.run_machine_guard(include_git_hooks=(profile == "heavy"))
+                    with self._lock:
+                        self._guard = guard_res
+                    try:
+                        save_local_json(self.guard_path, guard_res)
+                    except OSError:
+                        pass
+                    g_verdict = guard_res.get("overall_verdict", "green")
+                    modules["guard_verdict"] = g_verdict
+                    modules["outbound_apps"] = guard_res["egress"]["summary"]["active_apps_count"]
+                    self._update_scan_step(
+                        "guard",
+                        "done" if g_verdict == "green" else "warn",
+                        guard_res.get("overall_headline") or "Machine Guard sweep complete",
+                    )
+                except Exception:
+                    modules["guard_verdict"] = "unavailable"
+                    self._update_scan_step("guard", "warn", "Machine Guard partially unavailable")
+
                 self._update_scan_step("exposure", "running", "Reading local TCP/UDP socket tables…")
                 try:
                     exp = exposure.collect_exposure()
