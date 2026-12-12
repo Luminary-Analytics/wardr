@@ -110,7 +110,34 @@ def _is_emoji_base(ch: str) -> bool:
         or 0x2600 <= cp <= 0x27BF
         or 0x2300 <= cp <= 0x23FF
         or 0x2B00 <= cp <= 0x2BFF
+        or 0x2190 <= cp <= 0x21FF
+        or cp in (0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x3297, 0x3299)
     )
+
+
+def _is_emoji_joiner_neighbor(ch: str) -> bool:
+    cp = ord(ch)
+    return _is_emoji_base(ch) or cp == 0xFE0F or 0x1F3FB <= cp <= 0x1F3FF
+
+
+def _is_subdivision_flag_tag_span(line: str, idx: int) -> bool:
+    """Return True when a U+E0000 tag char belongs to a valid emoji subdivision flag (e.g. England/Scotland/Wales)."""
+    # Walk backwards over contiguous tag chars to see if directly preceded by U+1F3F4 (Black Flag)
+    pos = idx
+    while pos > 0 and ord(line[pos - 1]) in _TAG_CODEPOINTS:
+        pos -= 1
+    return pos > 0 and ord(line[pos - 1]) == 0x1F3F4
+
+
+def _count_mixed_script_homoglyphs(line: str) -> int:
+    """Count Cyrillic/Greek lookalike characters mixed directly inside a Latin/ASCII word token."""
+    total = 0
+    for token in re.findall(r"[^\s.,;:!?()\[\]{}<>\"'`/\\|=+-]+", line):
+        has_ascii_alpha = any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in token)
+        if not has_ascii_alpha:
+            continue
+        total += sum(1 for ch in token if ord(ch) in _CONFUSABLE_MAP)
+    return total
 
 
 def _decode_unicode_tags(chars: list[str]) -> str:
@@ -141,8 +168,7 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
     homoglyph_lines: list[int] = []
 
     for line_no, line in enumerate(lines, start=1):
-        line_has_ascii_word = bool(re.search(r"[A-Za-z]{2,}", line))
-        line_confusables = 0
+        line_confusables = _count_mixed_script_homoglyphs(line)
         line_zw_count = 0
         line_bidi: list[str] = []
         line_tags = 0
@@ -165,6 +191,10 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
                 continue
 
             if cp in _TAG_CODEPOINTS:
+                # Valid Unicode subdivision flag emojis (England/Scotland/Wales) start with U+1F3F4
+                if _is_subdivision_flag_tag_span(line, idx):
+                    cleaned_chars.append(ch)
+                    continue
                 counts["unicode_tag"] += 1
                 tag_chars.append(ch)
                 line_tags += 1
@@ -172,8 +202,9 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
                 continue
 
             if cp in _VARIATION_SELECTORS:
-                # Single U+FE0F directly following an emoji is normal emoji presentation
-                if cp == 0xFE0F and prev_ch and _is_emoji_base(prev_ch) and vs_run == 0:
+                # Single U+FE0F directly following an emoji or keycap base (0-9, #, *) is normal emoji presentation
+                is_keycap = prev_ch in "0123456789#*" and next_ch == "\u20e3"
+                if cp == 0xFE0F and prev_ch and (_is_emoji_base(prev_ch) or is_keycap) and vs_run == 0:
                     cleaned_chars.append(ch)
                     continue
                 vs_run += 1
@@ -185,8 +216,8 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
                 vs_run = 0
 
             if cp in _ZERO_WIDTH_CODEPOINTS:
-                # Allow ZWJ strictly between two emoji characters (e.g. family/profession emojis)
-                if cp == 0x200D and prev_ch and next_ch and _is_emoji_base(prev_ch) and _is_emoji_base(next_ch):
+                # Allow ZWJ between emoji/presentation/skin-tone characters (e.g. heart on fire, rainbow flag, families)
+                if cp == 0x200D and prev_ch and next_ch and _is_emoji_joiner_neighbor(prev_ch) and _is_emoji_joiner_neighbor(next_ch):
                     cleaned_chars.append(ch)
                     continue
                 counts["zero_width_watermark"] += 1
@@ -199,9 +230,6 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
                 counts["soft_hyphen"] += 1
                 removed_count += 1
                 continue
-
-            if line_has_ascii_word and cp in _CONFUSABLE_MAP:
-                line_confusables += 1
 
             cleaned_chars.append(ch)
 
@@ -244,9 +272,10 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
                 "title": f"Zero-width invisible watermark characters ({line_zw_count} found)",
                 "detail": f"Line {line_no} contains {line_zw_count} invisible zero-width character(s) (ZWSP/ZWNJ/ZWJ/Word Joiner/mid-file BOM).",
             })
-        if line_confusables >= 1 and len(homoglyph_lines) < 5:
-            homoglyph_lines.append(line_no)
+        if line_confusables >= 1:
             counts["homoglyph_spoof"] += line_confusables
+            if len(homoglyph_lines) < 5:
+                homoglyph_lines.append(line_no)
 
     if homoglyph_lines:
         findings.append({
@@ -270,6 +299,9 @@ def inspect_text(text: str, *, source_label: str = "input", check_markup: bool =
             "title": f"Cluster of {soft_hyphen_count} invisible soft-hyphen characters (U+00AD)",
             "detail": "Repeated invisible soft hyphens are commonly used to fingerprint copied text.",
         })
+    elif soft_hyphen_count > 0:
+        # Benign 1-2 typographic soft hyphens are not flagged as watermarks; keep removed_count consistent with clean state.
+        removed_count = max(0, removed_count - soft_hyphen_count)
 
     if check_markup:
         for match in _TRACKING_PIXEL_RE.finditer(text):
@@ -360,7 +392,11 @@ def _inspect_png(raw: bytes, source_label: str) -> list[dict]:
             "title": f"Hidden trailing payload after PNG IEND ({extra} extra bytes)",
             "detail": f"File contains {extra} hidden byte(s) appended after the official PNG image end marker — a common steganography or polyglot hiding technique.",
         })
-    watermark_keys = [k for k in text_tags if any(tok in k.lower() for tok in ("watermark", "xmp", "author", "comment", "c2pa", "digital", "track", "id", "prompt", "parameters"))]
+    watermark_keys = [
+        k for k in text_tags
+        if any(tok in k.lower() for tok in ("watermark", "xmp", "author", "comment", "c2pa", "digital", "track", "prompt", "parameters"))
+        or re.search(r"(?:^|[_\-\s])id(?:$|[_\-\s])", k.lower())
+    ]
     if watermark_keys:
         findings.append({
             "kind": "image_metadata_tags",
@@ -418,14 +454,16 @@ def _inspect_pdf(raw: bytes, source_label: str) -> list[dict]:
                 "detail": "PDF contains unexpected hidden data appended after its final %%EOF marker.",
             })
     sample = raw[:512 * 1024]
-    if re.search(rb"/(?:JavaScript|JS|OpenAction|Launch|AA)\b", sample):
+    has_direct_script = bool(re.search(rb"/(?:JavaScript|JS|Launch)\b", sample))
+    has_active_open = bool(re.search(rb"/(?:OpenAction|AA)\s*(?:<<[^>]{0,240}/(?:JavaScript|JS|Launch|URI|SubmitForm|GoToR)\b)", sample, re.DOTALL))
+    if has_direct_script or has_active_open:
         findings.append({
             "kind": "pdf_active_script",
             "severity": "high",
             "source": source_label,
             "line": None,
             "title": "Embedded active script or auto-action inside PDF",
-            "detail": "PDF contains /JavaScript, /OpenAction, /AA, or /Launch tags that can execute or phone home when opened.",
+            "detail": "PDF contains /JavaScript, /JS, /Launch, or active /OpenAction tags that can execute or phone home when opened.",
         })
     return findings
 
@@ -528,11 +566,16 @@ def inspect_path(target: Path) -> dict:
     files_scanned = 0
     all_findings: list[dict] = []
     flagged_files: list[str] = []
+    decoded_tags_parts: list[str] = []
+    total_removed_chars = 0
 
     if resolved.is_file():
         res = inspect_file(resolved)
         files_scanned = 1
         all_findings.extend(res["findings"])
+        total_removed_chars += int(res.get("removed_invisible_chars") or 0)
+        if res.get("decoded_hidden_tags"):
+            decoded_tags_parts.append(str(res["decoded_hidden_tags"]))
         if not res["clean"]:
             flagged_files.append(str(resolved))
     elif resolved.is_dir():
@@ -554,6 +597,9 @@ def inspect_path(target: Path) -> dict:
                 except ValueError:
                     rel = str(file_path)
                 res = inspect_file(file_path, display_label=rel)
+                total_removed_chars += int(res.get("removed_invisible_chars") or 0)
+                if res.get("decoded_hidden_tags"):
+                    decoded_tags_parts.append(f"{rel}: {res['decoded_hidden_tags']}")
                 if not res["clean"]:
                     flagged_files.append(rel)
                     all_findings.extend(res["findings"])
@@ -574,6 +620,8 @@ def inspect_path(target: Path) -> dict:
         "flagged_files": flagged_files[:60],
         "finding_count": len(all_findings),
         "high_risk_count": high_count,
+        "decoded_hidden_tags": " | ".join(decoded_tags_parts)[:300],
+        "removed_invisible_chars": total_removed_chars,
         "clean": len(all_findings) == 0,
         "verdict": "red" if high_count > 0 else ("amber" if all_findings else "green"),
         "findings": all_findings[:_MAX_FINDINGS],
@@ -590,7 +638,7 @@ def clean_file_copy(source: Path, dest: Path) -> dict:
     if raw is None:
         raise ValueError("Source file could not be read or exceeds the 2 MiB text limit.")
     if b"\x00" in raw[:4096]:
-        raise ValueError("Only text files can be watermark-cleaned in place.")
+        raise ValueError("Only text files can be watermark-cleaned.")
     text = raw.decode("utf-8", errors="replace")
     result = inspect_text(text, source_label=str(src), check_markup=False)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -705,3 +753,37 @@ def watermark_check(snapshot: dict | None = None, *, home: Path | None = None) -
         "can_fix": False,
         "references": [],
     }
+
+
+def format_watermarks_text(result: dict) -> str:
+    """Render a clean, human-readable terminal summary of a watermark inspection."""
+    clean = bool(result.get("clean"))
+    target = result.get("target") or result.get("source") or "pasted text"
+    badge = "CLEAN" if clean else ("ALERT" if result.get("verdict") == "red" else "REVIEW")
+    lines = [
+        f"Wardr Watermark Inspector — [{badge}]",
+        f"Target: {target}",
+    ]
+    if "files_scanned" in result:
+        lines.append(
+            f"Scanned {result['files_scanned']} file(s) · {result.get('finding_count', 0)} signal(s) found"
+        )
+    else:
+        lines.append(
+            f"Removed invisible chars: {result.get('removed_invisible_chars', 0)} · "
+            f"{result.get('finding_count', 0)} signal(s) found"
+        )
+    if result.get("decoded_hidden_tags"):
+        lines.append(f"Decoded hidden Tag message: {result['decoded_hidden_tags']}")
+    findings = result.get("findings") or []
+    if findings:
+        lines.append("")
+        lines.append("Findings:")
+        for item in findings[:25]:
+            loc = f"{item.get('source', '')}" + (f" (line {item['line']})" if item.get("line") else "")
+            lines.append(f"  - [{str(item.get('severity', 'medium')).upper()}] {item.get('title', '')} — {loc}")
+            if item.get("detail"):
+                lines.append(f"    {item['detail']}")
+    else:
+        lines.append("No invisible Unicode watermarks, Trojan Source BiDi overrides, tracking beacons, or covert payloads detected.")
+    return "\n".join(lines) + "\n"

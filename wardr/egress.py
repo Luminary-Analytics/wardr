@@ -100,8 +100,10 @@ try {
     }
 } catch {}
 $rows = @()
+$available = $false
 try {
-    $rows = @(Get-NetTCPConnection -State Established,SynSent -ErrorAction Stop |
+    $rows = @(Get-NetTCPConnection -ErrorAction Stop |
+        Where-Object { $_.State -in 'Established','SynSent' } |
         Select-Object -First @ROW_LIMIT@ | ForEach-Object {
             @{
                 protocol = 'tcp'
@@ -114,7 +116,10 @@ try {
                 process = if ($procs.ContainsKey([int]$_.OwningProcess)) { $procs[[int]$_.OwningProcess] } else { '' }
             }
         })
-} catch {}
+    $available = $true
+} catch {
+    $available = $_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*'
+}
 $proxy = @{}
 try {
     $inet = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
@@ -124,8 +129,8 @@ try {
         $proxy.pac = [string]($inet.AutoConfigURL)
     }
 } catch {}
-@{ connections = $rows; proxy = $proxy } | ConvertTo-Json -Depth 4 -Compress
-""".replace("@ROW_LIMIT@", str(_ROW_LIMIT))
+@{ connections = $rows; available = $available; proxy = $proxy } | ConvertTo-Json -Depth 4 -Compress
+""".replace("@ROW_LIMIT@", str(_ROW_LIMIT + 1))
 
 
 def _command_output(*args: str, timeout: float = 6.0) -> str:
@@ -293,7 +298,7 @@ def _parse_mac_outbound(output: str, protocol: str) -> tuple[list[dict], bool]:
             if len(rows) >= _ROW_LIMIT:
                 complete = False
                 break
-    return rows, complete
+    return rows, complete and columns is not None and "ForeignAddress" in columns
 
 
 def _mac_outbound_snapshot() -> tuple[list[dict], list[dict]]:
@@ -376,6 +381,7 @@ def _parse_linux_outbound(
             break
         fields = line.split()
         if len(fields) < 10:
+            complete = False
             continue
         st_label = state_labels.get(fields[3])
         if st_label is None:
@@ -386,6 +392,7 @@ def _parse_linux_outbound(
             uid = int(fields[7])
             inode = fields[9]
         except (ValueError, IndexError):
+            complete = False
             continue
         pid, proc = inode_map.get(inode, (None, None))
         conn = _make_connection(
@@ -429,8 +436,11 @@ def _windows_outbound_snapshot() -> tuple[list[dict], list[dict], dict]:
     except (OSError, ValueError):
         return [], [_coverage("egress-windows-tcp", "Outbound TCP connections", False, "Windows connection table unavailable.")], {}
     rows: list[dict] = []
-    for item in (raw.get("connections") or []) if isinstance(raw, dict) else []:
+    connections = raw.get("connections") if isinstance(raw, dict) else None
+    complete = isinstance(connections, list) and raw.get("available") is True and len(connections) <= _ROW_LIMIT
+    for item in connections[:_ROW_LIMIT] if isinstance(connections, list) else []:
         if not isinstance(item, dict):
+            complete = False
             continue
         conn = _make_connection(
             str(item.get("protocol") or "tcp"),
@@ -444,8 +454,47 @@ def _windows_outbound_snapshot() -> tuple[list[dict], list[dict], dict]:
         )
         if conn is not None:
             rows.append(conn)
+        else:
+            complete = False
     proxy_info = raw.get("proxy") if isinstance(raw, dict) and isinstance(raw.get("proxy"), dict) else {}
-    return rows, [_coverage("egress-windows-tcp", "Outbound TCP connections", True, "Read Windows outbound TCP connections.")], proxy_info
+    detail = "Read Windows outbound TCP connections." if complete else "Windows connection table unavailable or incomplete."
+    return rows, [_coverage("egress-windows-tcp", "Outbound TCP connections", complete, detail)], proxy_info
+
+
+def _mac_pid_name_map() -> dict[int, str]:
+    """Return {pid: full_process_name} on macOS so 15-char netstat truncations resolve cleanly."""
+    try:
+        out = _command_output("/bin/ps", "-axo", "pid=,comm=", timeout=3)
+    except OSError:
+        return {}
+    mapping: dict[int, str] = {}
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isascii() or not parts[0].isdigit():
+            continue
+        raw = parts[1].strip()
+        if ".app/Contents/MacOS/" in raw:
+            name = raw.split(".app/Contents/MacOS/", 1)[1].strip()
+        else:
+            name = Path(raw).name
+        if name:
+            mapping[int(parts[0])] = name[:64]
+    return mapping
+
+
+def _enrich_mac_process_names(connections: list[dict]) -> None:
+    if not connections:
+        return
+    need = any(c.get("pid") and (not c.get("process") or len(str(c["process"])) >= 15) for c in connections)
+    if not need:
+        return
+    pid_map = _mac_pid_name_map()
+    if not pid_map:
+        return
+    for conn in connections:
+        pid = conn.get("pid")
+        if pid in pid_map:
+            conn["process"] = pid_map[pid]
 
 
 def _read_hosts_file(hosts_path: Path | None = None) -> dict:
@@ -459,11 +508,19 @@ def _read_hosts_file(hosts_path: Path | None = None) -> dict:
     suspicious: list[dict] = []
     custom_entries = 0
     readable = False
+    raw = ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        raw = hosts_path.read_bytes()[:_HOSTS_BYTE_LIMIT].decode("utf-8", errors="replace")
-        readable = True
+        fd = os.open(hosts_path, flags)
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                raw = handle.read(_HOSTS_BYTE_LIMIT).decode("utf-8", errors="replace")
+                readable = True
+        except OSError:
+            raw = ""
     except OSError:
         raw = ""
+    _BENIGN_TELEMETRY_PREFIXES = ("metrics.", "telemetry.", "vortex.", "watson.", "data.", "ads.", "adservice.", "diagnostics.")
     for line_no, raw_line in enumerate(raw.splitlines(), start=1):
         line = raw_line.split("#", 1)[0].strip()
         if not line:
@@ -477,6 +534,8 @@ def _read_hosts_file(hosts_path: Path | None = None) -> dict:
             if host in ("localhost", "localhost.localdomain", "broadcasthost", "ip6-localhost", "ip6-loopback", "ip6-allnodes", "ip6-allrouters"):
                 continue
             custom_entries += 1
+            if host.startswith(_BENIGN_TELEMETRY_PREFIXES):
+                continue
             for protected in _PROTECTED_HOSTS_DOMAINS:
                 if host == protected or host.endswith("." + protected):
                     suspicious.append({
@@ -497,11 +556,16 @@ def _read_hosts_file(hosts_path: Path | None = None) -> dict:
 def _check_proxies(windows_proxy: dict | None = None) -> dict:
     """Detect active environment or OS-wide HTTP/HTTPS/SOCKS/PAC proxies."""
     env_proxies: list[dict] = []
+    seen_env_vals: set[tuple[str, str]] = set()
     for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         val = (os.environ.get(var) or "").strip()
         if val:
             # Redact any embedded credentials in proxy URLs before reporting
             redacted = re.sub(r"://[^/@\s]+@", "://<redacted>@", val)[:160]
+            dedup_key = (var.lower(), redacted)
+            if dedup_key in seen_env_vals:
+                continue
+            seen_env_vals.add(dedup_key)
             env_proxies.append({"source": f"env:{var}", "value": redacted})
 
     os_proxies: list[dict] = []
@@ -573,7 +637,6 @@ def _evaluate_connections(connections: list[dict]) -> tuple[list[dict], list[dic
     """Classify outbound connections into suspicious findings and a grouped per-app summary."""
     alerts: list[dict] = []
     seen_alert_keys: set[tuple] = set()
-    public_conns = [c for c in connections if c.get("remote_scope") == "public"]
 
     by_app: dict[str, dict] = {}
     for conn in connections:
@@ -608,7 +671,7 @@ def _evaluate_connections(connections: list[dict]) -> tuple[list[dict], list[dic
                 seen_alert_keys.add(key)
                 entry["risk"] = "high"
                 alerts.append({
-                    "id": f"egress-shell-{proc_lower}-{r_port}",
+                    "id": f"egress-shell-{proc_lower}-{r_addr}-{r_port}",
                     "severity": "critical",
                     "kind": "shell_outbound",
                     "process": proc,
@@ -634,7 +697,7 @@ def _evaluate_connections(connections: list[dict]) -> tuple[list[dict], list[dic
                 elif entry["risk"] == "normal":
                     entry["risk"] = "medium"
                 alerts.append({
-                    "id": f"egress-port-{r_port}-{proc_lower}",
+                    "id": f"egress-port-{r_port}-{proc_lower}-{r_addr}",
                     "severity": sev,
                     "kind": "suspicious_port",
                     "process": proc,
@@ -649,7 +712,12 @@ def _evaluate_connections(connections: list[dict]) -> tuple[list[dict], list[dic
     for proc, entry in by_app.items():
         distinct_ips = {ep.rsplit(":", 1)[0] for ep in entry["public_endpoints"]}
         proc_lower = Path(proc).name.lower()
-        if len(distinct_ips) >= _HIGH_FANOUT_THRESHOLD and proc_lower not in _HIGH_FANOUT_ALLOWLIST:
+        is_allowlisted = (
+            proc_lower == "unknown"
+            or proc_lower in _HIGH_FANOUT_ALLOWLIST
+            or (len(proc_lower) >= 12 and any(a.startswith(proc_lower) for a in _HIGH_FANOUT_ALLOWLIST))
+        )
+        if len(distinct_ips) >= _HIGH_FANOUT_THRESHOLD and not is_allowlisted:
             if entry["risk"] == "normal":
                 entry["risk"] = "medium"
             alerts.append({
@@ -689,12 +757,17 @@ def _evaluate_connections(connections: list[dict]) -> tuple[list[dict], list[dic
     return alerts, app_summaries
 
 
+def socket_coverage_complete(coverage: list[dict] | None) -> bool:
+    return bool(coverage) and all(source.get("available") is True for source in coverage)
+
+
 def collect_egress(*, hosts_path: Path | None = None) -> dict:
     """Collect a bounded, read-only snapshot of outbound connections, proxies, DNS, and hosts integrity."""
     system = platform.system()
     windows_proxy: dict | None = None
     if system == "Darwin":
         connections, coverage = _mac_outbound_snapshot()
+        _enrich_mac_process_names(connections)
     elif system == "Linux":
         connections, coverage = _linux_outbound_snapshot()
     elif system == "Windows":
@@ -713,7 +786,7 @@ def collect_egress(*, hosts_path: Path | None = None) -> dict:
 
     if high_alerts > 0 or hosts_bad > 0:
         verdict = "red"
-    elif alerts or proxy_audit["active"]:
+    elif alerts or proxy_audit["active"] or not socket_coverage_complete(coverage) or not hosts_audit["readable"]:
         verdict = "amber"
     else:
         verdict = "green"
@@ -756,23 +829,23 @@ def egress_checks(snapshot: dict | None = None) -> list[dict]:
     high_count = int(summary.get("high_risk_count") or 0)
     public_count = int(summary.get("public_connections") or 0)
     app_count = int(summary.get("active_apps_count") or 0)
-    cov_ok = any(c.get("available") is True for c in (data.get("coverage") or []))
+    cov_ok = socket_coverage_complete(data.get("coverage"))
 
-    if not cov_ok and summary.get("total_connections", 0) == 0:
-        conn_status = "unknown"
-        conn_sev = "medium"
-        conn_ev = "Wardr could not inspect active outbound socket tables on this account."
-    elif suspicious_count > 0:
+    if suspicious_count > 0:
         conn_status = "fail"
         conn_sev = "high" if high_count > 0 else "medium"
         top = "; ".join(a["title"] for a in alerts[:3])
         conn_ev = f"Flagged {suspicious_count} suspicious outbound connection(s) across {app_count} active app(s): {top}."
+    elif not cov_ok:
+        conn_status = "unknown"
+        conn_sev = "medium"
+        conn_ev = "Wardr could not fully read the outbound socket tables. Review coverage in Machine Guard."
     else:
         conn_status = "pass"
         conn_sev = "medium"
         conn_ev = (
             f"Inspected {public_count} active internet connection(s) across {app_count} app(s). "
-            "No shells, reverse tunnels, or known backdoor/mining ports are sending data out."
+            "No suspicious connections were flagged in this sample."
         )
 
     conn_check = {
@@ -827,3 +900,51 @@ def egress_checks(snapshot: dict | None = None) -> list[dict]:
     }
 
     return [conn_check, net_check]
+
+
+def format_egress_text(snapshot: dict) -> str:
+    """Render a clean, human-readable terminal report of outbound connections and network integrity."""
+    summary = snapshot.get("summary") or {}
+    verdict = str(snapshot.get("verdict") or "green").upper()
+    badge = {"RED": "ALERT", "AMBER": "REVIEW", "GREEN": "CLEAN"}.get(verdict, verdict)
+    lines = [
+        f"Wardr Outbound Traffic Guard — [{badge}] ({snapshot.get('platform', 'Host')})",
+        f"Checked at (UTC): {snapshot.get('collected_at', '')}",
+        (
+            f"Summary: {summary.get('active_apps_count', 0)} app(s) talking out · "
+            f"{summary.get('public_connections', 0)} internet socket(s) · "
+            f"{summary.get('lan_connections', 0)} LAN · "
+            f"{summary.get('suspicious_count', 0)} alert(s)"
+        ),
+    ]
+    hosts = snapshot.get("hosts") or {}
+    redirects = hosts.get("suspicious_redirects") or []
+    proxy = snapshot.get("proxy") or {}
+    dns = snapshot.get("dns_servers") or []
+    lines.append(
+        f"Network integrity: hosts={'HIJACKED (' + str(len(redirects)) + ')' if redirects else ('clean' if hosts.get('readable') else 'unreadable')} · "
+        f"proxy={'ACTIVE' if proxy.get('active') else 'none'} · "
+        f"DNS={', '.join(dns[:3]) if dns else 'system default'}"
+    )
+    alerts = snapshot.get("alerts") or []
+    if not socket_coverage_complete(snapshot.get("coverage")):
+        lines.append("Limited coverage. Wardr could not fully read the outbound socket tables.")
+    if alerts:
+        lines.append("")
+        lines.append("Suspicious outbound alerts:")
+        for alert in alerts[:15]:
+            lines.append(f"  - [{str(alert.get('severity', 'medium')).upper()}] {alert.get('title', '')}")
+    apps = snapshot.get("apps") or []
+    if apps:
+        lines.append("")
+        lines.append("Apps sending outbound traffic right now:")
+        for app in apps[:20]:
+            sample = ", ".join((app.get("sample_destinations") or [])[:2]) or "—"
+            lines.append(
+                f"  - {app['process']}: {app['public_count']} internet, {app['lan_count']} LAN "
+                f"({app['risk']}) -> {sample}"
+            )
+    elif socket_coverage_complete(snapshot.get("coverage")):
+        lines.append("")
+        lines.append("No active internet or LAN outbound connections detected right now.")
+    return "\n".join(lines) + "\n"

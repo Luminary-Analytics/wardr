@@ -102,12 +102,21 @@ def _save_baseline(state_dir: Path, doc: dict) -> None:
 def _load_baseline(state_dir: Path) -> dict | None:
     path = Path(state_dir) / _BASELINE_FILE
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict) and parsed.get("schema_version") == 1 and isinstance(parsed.get("files"), dict):
-            return parsed
-    except (OSError, ValueError):
-        pass
-    return None
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+        raise ValueError("Unexpected integrity baseline")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    files = parsed.get("files") if isinstance(parsed, dict) else None
+    if (not isinstance(files, dict) or len(files) > _MAX_TARGETS or parsed.get("schema_version") != 1
+            or not isinstance(parsed.get("initialized_at"), str)):
+        raise ValueError("Invalid integrity baseline")
+    for record in files.values():
+        digest = record.get("sha256") if isinstance(record, dict) else None
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid integrity digest")
+    return parsed
 
 
 def init_baseline(state_dir: Path, *, targets: list[tuple[str, Path]] | None = None) -> dict:
@@ -136,8 +145,15 @@ def check_integrity(
 ) -> dict:
     """Compare critical security config files against the saved SHA-256 baseline."""
     resolved_targets = default_targets() if targets is None else targets
-    baseline = _load_baseline(state_dir)
     now = _utc_now()
+    try:
+        baseline = _load_baseline(state_dir)
+    except (OSError, ValueError, RecursionError):
+        # Never learn new trusted hashes from a damaged or inaccessible baseline.
+        return {
+            "status": "unavailable", "checked_at": now, "tracked_count": 0, "changes": [],
+            "note": "The integrity baseline could not be verified. Review it before explicitly reinitializing.",
+        }
     if baseline is None:
         if not auto_init:
             return {

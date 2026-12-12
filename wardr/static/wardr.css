@@ -2235,8 +2235,8 @@ h1, h2, h3 { color: var(--ink); }
   .sidebar { position: static; height: auto; padding: 13px 15px 10px; gap: 12px; }
   .brand { align-self: center; margin-inline: 0; font-size: 24px; }
   .brand-mark { width: 27px; height: 27px; border-radius: 7px; }
-  .navigation { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; max-width: 540px; width: 100%; margin-inline: auto; }
-  .navigation a { justify-content: center; padding: 7px 5px; min-height: 40px; gap: 5px; font-size: .81rem; }
+  .navigation { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; max-width: 560px; width: 100%; margin-inline: auto; }
+  .navigation a { justify-content: center; padding: 7px 6px; min-height: 40px; gap: 5px; font-size: .80rem; white-space: nowrap; }
   .device, .sidebar-guard, .sidebar-account { display: none; }
   .shell { padding-inline: 16px; }
   .page-header { margin: 20px 0 16px; }
@@ -3499,4 +3499,358 @@ body:has(dialog[open]) .radar-blip {
   .guard-pillar-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* === 150-Iteration Polish: Dark-Mode Contrast, Modal Fit, Tables, Toolbars & Toasts === */
+
+/* Notice warning tone (used for Watermark findings, amber alerts) */
+.notice[data-tone="warn"] {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+:root[data-theme="dark"] .notice[data-tone="warn"] {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
+/* Clickable severity summary cards */
+.severity-summary li[data-severity-jump] {
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.severity-summary li[data-severity-jump]:hover,
+.severity-summary li[data-severity-jump]:focus-visible {
+  transform: translateY(-1px);
+  border-color: rgba(16, 185, 129, 0.55);
+  outline: none;
+}
+
+/* Tall dialogs never clip footer actions offscreen */
+dialog.dialog[open] {
+  max-height: min(92vh, 880px);
+}
+dialog.mission-dialog[open],
+dialog.vrep-dialog[open],
+dialog.ai-dialog[open],
+dialog.green-dialog[open],
+dialog.account-dialog[open],
+dialog.legal-dialog[open],
+dialog.whats-new-dialog[open],
+dialog.scan-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.mission-shell,
+.vrep-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(92vh, 880px);
+}
+.mission-stage {
+  flex-shrink: 0;
+  padding-block: 18px 16px;
+}
+.mission-orb {
+  width: min(176px, 24vh);
+  height: min(176px, 24vh);
+}
+.mission-body,
+.vrep-body,
+.ai-dialog .dialog-body,
+.scan-dialog .dialog-body,
+.account-dialog .dialog-body,
+.legal-dialog .dialog-body,
+.whats-new-dialog .dialog-body {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.mission-footer,
+.vrep-footer {
+  position: sticky;
+  bottom: 0;
+  padding-top: 12px;
+  padding-bottom: 4px;
+  background: var(--card, #ffffff);
+  border-top: 1px solid var(--line);
+  z-index: 2;
+}
+:root[data-theme="dark"] .mission-footer,
+:root[data-theme="dark"] .vrep-footer {
+  background: #0d221a;
+  border-top-color: rgba(146, 198, 173, 0.22);
+}
+.whats-new-list:focus {
+  outline: none;
+}
+
+/* Dedicated 5-column Outbound Egress table (fixes 3-column .defense-table cramping) */
+.egress-table {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.egress-table table {
+  table-layout: auto;
+  min-width: 620px;
+}
+.egress-table th:first-child,
+.egress-table th:nth-child(2),
+.egress-table th:nth-child(3),
+.egress-table th:nth-child(4),
+.egress-table th:nth-child(5) {
+  width: auto;
+  white-space: nowrap;
+}
+.egress-table td:first-child {
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.egress-table td:nth-child(2),
+.egress-table td:nth-child(3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  width: 78px;
+}
+.egress-table td:nth-child(4) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.egress-table td:nth-child(5) {
+  white-space: nowrap;
+}
+
+/* Machine Guard subheaders & controls */
+.guard-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.guard-subhead h3 {
+  margin: 0;
+}
+.guard-egress-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.guard-egress-search {
+  min-width: 180px;
+}
+.wm-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.guard-pillar-cta {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent, #16a34a);
+}
+:root[data-theme="dark"] .guard-pillar-cta {
+  color: #6ee7b7;
+}
+.guard-code-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.guard-code-wrap .guard-item-code {
+  margin-top: 0;
+  flex: 1 1 auto;
+}
+
+/* Checklist & Events enhanced toolbars */
+.checklist-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.checklist-toolbar .field-search {
+  flex: 1 1 240px;
+}
+.checklist-toolbar .field-search input {
+  width: 100%;
+  min-width: 210px;
+}
+.kbd-hint {
+  display: inline-block;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+.checklist-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+.checklist-meta-left,
+.checklist-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.events-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+.events-toolbar .check-search-input {
+  flex: 1 1 220px;
+}
+
+/* Defense tabs horizontal scroll on narrow screens (no "Softw" clipping) */
+.defense-tabs {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+.defense-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Toast notification stack */
+.toast-stack {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(380px, calc(100vw - 36px));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #0d261d;
+  color: #ecfdf5;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  font-size: 0.86rem;
+  line-height: 1.38;
+  animation: toast-in 0.18s ease-out;
+}
+.toast[data-tone="error"] {
+  background: #2b1116;
+  border-color: rgba(248, 113, 113, 0.52);
+  color: #fee2e2;
+}
+.toast[data-tone="warn"] {
+  background: #2b1e0a;
+  border-color: rgba(251, 191, 36, 0.52);
+  color: #fef3c7;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Comprehensive Dark-Mode Contrast Fixes */
+:root[data-theme="dark"] .report-preview,
+:root[data-theme="dark"] #telemetry-preview-box,
+:root[data-theme="dark"] #report-preview {
+  background: #071611;
+  color: #d7f0e2;
+  border: 1px solid rgba(146, 198, 173, 0.28);
+}
+:root[data-theme="dark"] #report-notes,
+:root[data-theme="dark"] .wm-pane textarea,
+:root[data-theme="dark"] .check-search-input {
+  background: #071611;
+  color: #eef7f1;
+  border-color: rgba(146, 198, 173, 0.28);
+}
+:root[data-theme="dark"] .threat-panel[data-threat-state="clear"] h2 { color: #86efac; }
+:root[data-theme="dark"] .threat-panel[data-threat-state="warning"] h2 { color: #fcd34d; }
+:root[data-theme="dark"] .threat-panel[data-threat-state="threat"] h2 { color: #fca5a5; }
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="clear"],
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="clear"] strong { color: #bbf7d0; }
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="warning"],
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="warning"] strong { color: #fde68a; }
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="threat"],
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="threat"] strong,
+:root[data-theme="dark"] .vrep-threat-bar[data-threat-state="threat"] p { color: #fecaca; }
+:root[data-theme="dark"] .legal-section p,
+:root[data-theme="dark"] .legal-section li { color: #cde4d6; }
+:root[data-theme="dark"] .defense-tabs button { color: #9ec0ae; }
+:root[data-theme="dark"] .defense-tabs button[aria-selected="true"] {
+  background: #143628;
+  color: #ecfdf5;
+  border-color: rgba(74, 222, 128, 0.45);
+}
+:root[data-theme="dark"] .audience-pill { color: #a7c8b6; }
+:root[data-theme="dark"] .audience-pill[aria-pressed="true"] {
+  background: #16a34a;
+  color: #ffffff;
+}
+:root[data-theme="dark"] .socket-endpoint { color: #b7f0d2; }
+:root[data-theme="dark"] .matrix-block strong { color: #b8dac6; }
+:root[data-theme="dark"] .matrix-block-defense strong { color: #6ee7b7; }
+:root[data-theme="dark"] .matrix-live-note { color: #c7e2d2; }
+:root[data-theme="dark"] .probe-list { color: #cde6d8; }
+:root[data-theme="dark"] .footer-link-btn { color: #7ee2b0; }
+:root[data-theme="dark"] .scan-checks { color: #d5ece0; }
+:root[data-theme="dark"] .scan-callout-benefit { color: #bbf7d0; }
+:root[data-theme="dark"] .scan-callout-warning { color: #fde68a; }
+:root[data-theme="dark"] .workflow-pct { color: #6ee7b7; }
+:root[data-theme="dark"] .monitor-status { color: #b7d5c4; }
+:root[data-theme="dark"] .monitor-status[data-running="true"] { color: #6ee7b7; }
+:root[data-theme="dark"] .intel-state { color: #b7f0d2; }
+:root[data-theme="dark"] .intel-state[data-tone="error"] { color: #fca5a5; }
+:root[data-theme="dark"] .defense-metric[data-tone="critical"] strong { color: #fda4af; }
+:root[data-theme="dark"] .defense-metric[data-tone="high"] strong { color: #fdba74; }
+:root[data-theme="dark"] .defense-metric[data-tone="medium"] strong { color: #fde047; }
+:root[data-theme="dark"] .defense-metric[data-tone="pass"] strong { color: #86efac; }
+:root[data-theme="dark"] .tier-state { color: #86efac; }
+:root[data-theme="dark"] .tier-meta { color: #a7c8b6; border-top-color: rgba(146, 198, 173, 0.18); }
+:root[data-theme="dark"] .ai-triage-verdict { color: #a7f3d0; }
+:root[data-theme="dark"] .ai-ram-note { color: #b7e2cb; }
+:root[data-theme="dark"] .vrep-tile.tile-green strong { color: #86efac; }
+:root[data-theme="dark"] .vrep-tile.tile-red strong { color: #fca5a5; }
+:root[data-theme="dark"] .vrep-tile.tile-amber strong { color: #fcd34d; }
+:root[data-theme="dark"] .filter-pill[aria-pressed="true"] {
+  background: #16a34a;
+  color: #ffffff;
+  border-color: #22c55e;
+}
+:root[data-theme="dark"] .workflow-step[data-status="running"] {
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.45);
 }

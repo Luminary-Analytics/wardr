@@ -105,7 +105,7 @@
                     <span id="coverage-meter-label">Securable items protected</span>
                     <strong id="coverage-meter-value">—</strong>
                   </div>
-                  <progress id="protection-meter" class="protection-meter" value="0" max="1"></progress>
+                  <progress id="protection-meter" class="protection-meter" aria-label="Securable items protected" value="0" max="1"></progress>
                   <p class="coverage-meter-note" id="protection-verdict">Complete a scan to see whether this device is as safe as Wardr can make it.</p>
                   <p class="coverage-depth-note" id="scan-depth-summary" hidden></p>
                 </div>
@@ -116,11 +116,11 @@
                   <button class="button hero-cta hero-cta-report" type="button" data-visual-report="true" id="hero-report-button" disabled><span class="icon icon-file" aria-hidden="true"></span><span id="hero-report-label">Visual report</span></button>
                 </div>
                 <ul class="severity-summary" aria-label="Open findings by severity">
-                  <li class="risk-secured"><span><i aria-hidden="true"></i>Secured</span><strong id="risk-secured">–</strong></li>
-                  <li class="risk-critical"><span><i aria-hidden="true"></i>Critical</span><strong id="risk-critical">–</strong></li>
-                  <li class="risk-high"><span><i aria-hidden="true"></i>High</span><strong id="risk-high">–</strong></li>
-                  <li class="risk-medium"><span><i aria-hidden="true"></i>Medium</span><strong id="risk-medium">–</strong></li>
-                  <li class="risk-low"><span><i aria-hidden="true"></i>Low</span><strong id="risk-low">–</strong></li>
+                  <li class="risk-secured" data-severity-jump="secured" role="button" tabindex="0" title="View secured checks in Checklist"><span><i aria-hidden="true"></i>Secured</span><strong id="risk-secured">–</strong></li>
+                  <li class="risk-critical" data-severity-jump="attention" role="button" tabindex="0" title="View open findings in Checklist"><span><i aria-hidden="true"></i>Critical</span><strong id="risk-critical">–</strong></li>
+                  <li class="risk-high" data-severity-jump="attention" role="button" tabindex="0" title="View open findings in Checklist"><span><i aria-hidden="true"></i>High</span><strong id="risk-high">–</strong></li>
+                  <li class="risk-medium" data-severity-jump="attention" role="button" tabindex="0" title="View open findings in Checklist"><span><i aria-hidden="true"></i>Medium</span><strong id="risk-medium">–</strong></li>
+                  <li class="risk-low" data-severity-jump="attention" role="button" tabindex="0" title="View open findings in Checklist"><span><i aria-hidden="true"></i>Low</span><strong id="risk-low">–</strong></li>
                 </ul>
               </div>
               <div class="radar-column">
@@ -179,7 +179,7 @@
                   <button type="button" class="button button-secondary button-small" id="workflow-dismiss" hidden>Dismiss</button>
                 </div>
               </div>
-              <progress class="workflow-progress" id="workflow-progress" value="0" max="100"></progress>
+              <progress class="workflow-progress" id="workflow-progress" aria-label="Scan progress" value="0" max="100"></progress>
               <ul class="workflow-steps" id="workflow-steps"></ul>
               <div class="workflow-actions-panel" id="workflow-actions-panel" hidden>
                 <div class="workflow-actions-head">
@@ -414,8 +414,14 @@
               <div id="guard-egress-metrics" class="defense-metrics" hidden></div>
               <div id="guard-egress-alerts" class="check-list"></div>
               <div class="guard-subsection">
-                <h3>Apps sending outbound traffic right now</h3>
-                <div id="guard-egress-table" class="defense-table" hidden>
+                <div class="guard-subhead">
+                  <h3>Apps sending outbound traffic right now</h3>
+                  <div class="guard-egress-controls">
+                    <input type="search" id="guard-egress-search" class="check-search-input guard-egress-search" maxlength="80" aria-label="Filter outbound apps or IPs" placeholder="Filter app or IP…">
+                    <span class="muted-note" id="guard-egress-count"></span>
+                  </div>
+                </div>
+                <div id="guard-egress-table" class="defense-table egress-table" hidden>
                   <table>
                     <caption class="sr-only">Apps sending outbound network traffic</caption>
                     <thead>
@@ -430,6 +436,7 @@
                     <tbody id="guard-egress-tbody"></tbody>
                   </table>
                 </div>
+                <button type="button" class="button button-secondary button-small defense-more" id="guard-egress-more" hidden>Show all apps</button>
                 <p id="guard-egress-empty" class="empty">Run Machine Guard to map apps talking out.</p>
               </div>
             </article>
@@ -452,11 +459,13 @@
                 <div class="wm-inspector-grid">
                   <div class="wm-pane">
                     <label class="ai-field">
-                      <span>Paste text, code, email, or AI prompt</span>
-                      <textarea id="wm-text-input" rows="4" maxlength="200000" placeholder="Paste any text here to reveal invisible Unicode watermarks, zero-width chars, hidden Tag messages, or BiDi overrides…"></textarea>
+                      <span class="wm-label-row">Paste text, code, email, or AI prompt <small id="wm-char-count" class="muted-note">0 chars</small></span>
+                      <textarea id="wm-text-input" rows="4" maxlength="200000" placeholder="Paste any text here to reveal invisible Unicode watermarks, zero-width chars, hidden Tag messages, or BiDi overrides… (Ctrl/Cmd+Enter to inspect)"></textarea>
                     </label>
                     <div class="finding-actions">
                       <button type="button" class="button button-primary button-small" id="wm-inspect-text-btn" disabled>Inspect pasted text</button>
+                      <button type="button" class="button button-secondary button-small" id="wm-try-sample-btn">Try sample watermark</button>
+                      <button type="button" class="button button-secondary button-small" id="wm-clear-btn" hidden>Clear</button>
                       <button type="button" class="button button-secondary button-small" id="wm-copy-clean-btn" hidden>Copy cleaned text</button>
                     </div>
                   </div>
@@ -485,9 +494,9 @@
                 <p id="checklist-subtitle">Scan results will appear here.</p>
               </div>
               <div class="checklist-toolbar">
-                <div class="field">
-                  <label for="check-search">Search</label>
-                  <input type="text" id="check-search" class="check-search-input" maxlength="80" placeholder="Filter by keyword (ssh, outbound, watermark…)">
+                <div class="field field-search">
+                  <label for="check-search">Search <span class="kbd-hint" aria-hidden="true">/</span></label>
+                  <input type="search" id="check-search" class="check-search-input" maxlength="80" placeholder="Search ssh, firewall, outbound…">
                 </div>
                 <div class="field">
                   <label for="check-category">Category</label>
@@ -504,6 +513,19 @@
                     <option value="unknown">Unable to verify</option>
                   </select>
                 </div>
+              </div>
+            </div>
+            <div class="checklist-meta-bar">
+              <div class="checklist-meta-left">
+                <span class="muted-note" id="checklist-match-count"></span>
+                <button type="button" class="button button-secondary button-small" id="check-reset-filters" hidden>Clear filters</button>
+              </div>
+              <div class="checklist-meta-right">
+                <button type="button" class="button button-secondary button-small" id="check-toggle-expand">Expand all</button>
+                <button type="button" class="button button-protect button-small" id="checklist-page-fix-all" hidden>
+                  <span class="icon icon-defend" aria-hidden="true"></span>
+                  <span id="checklist-page-fix-all-label">Fix All → Go Green</span>
+                </button>
               </div>
             </div>
             <div id="full-checklist" class="check-list"><p class="empty">Run a scan to review this device.</p></div>
@@ -642,8 +664,9 @@
                 <button type="button" id="supply-chain-scan-btn" class="button button-primary button-small" disabled>Scan Local Repos &amp; Packages</button>
               </div>
               <div class="supply-chain-controls">
-                <input type="text" id="supply-chain-path" class="sc-path-input" maxlength="400" placeholder="Optional folder path (leave blank to auto-scan ~/Repos, ~/Projects, ~/Code, global npm &amp; PHP)">
+                <input type="text" id="supply-chain-path" class="sc-path-input" maxlength="400" aria-label="Optional local folder path to scan" placeholder="Optional folder path (leave blank to auto-scan ~/Repos, ~/Projects, ~/Code, global npm &amp; PHP)">
               </div>
+              <p class="notice" id="supply-chain-error" data-tone="error" role="status" hidden></p>
               <p class="defense-caption" id="supply-chain-status">Click “Scan Local Repos &amp; Packages” to inspect local projects and runtimes.</p>
               <div id="supply-chain-counts" class="defense-metrics" hidden></div>
               <div id="supply-chain-list" class="check-list"></div>
@@ -682,6 +705,16 @@
               <summary>Monitoring coverage</summary>
               <ul id="coverage-list"></ul>
             </details>
+            <div class="events-toolbar">
+              <input type="search" id="events-search" class="check-search-input" maxlength="80" aria-label="Search live events" placeholder="Filter events by keyword or sensor…">
+              <div class="filter-pills" role="group" aria-label="Filter events by severity">
+                <button type="button" class="filter-pill" data-event-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-pill" data-event-filter="high" aria-pressed="false">High / Critical</button>
+                <button type="button" class="filter-pill" data-event-filter="medium" aria-pressed="false">Medium</button>
+                <button type="button" class="filter-pill" data-event-filter="info" aria-pressed="false">Info</button>
+              </div>
+              <span class="muted-note" id="events-match-count"></span>
+            </div>
             <p class="notice" id="history-detail" hidden></p>
             <div id="event-list" class="event-list"><p class="empty">Events will appear here when Wardr detects a change.</p></div>
           </div>
@@ -732,9 +765,17 @@
                 <button type="button" data-visual-report="true" class="button button-primary" disabled>Open visual report</button>
               </div>
               <div class="report-option">
+                <span class="card-icon icon icon-file" aria-hidden="true"></span>
+                <div><h3>Download HTML / Print PDF</h3><p>Save a clean, printable standalone HTML certificate of this scan to share or archive.</p></div>
+                <button type="button" data-report="/report.html?download=1" class="button button-secondary" disabled>Download HTML</button>
+              </div>
+              <div class="report-option">
                 <span class="card-icon icon icon-braces" aria-hidden="true">{ }</span>
-                <div><h3>JSON export</h3><p>Download the complete machine-readable assessment, RAG posture, and evidence.</p></div>
-                <button type="button" data-report="/report.json?download=1" class="button button-secondary" disabled>Download JSON</button>
+                <div><h3>JSON export &amp; quick summary</h3><p>Download the machine-readable assessment JSON or copy a short plain-English summary to your clipboard.</p></div>
+                <div class="finding-actions">
+                  <button type="button" id="copy-report-summary" class="button button-secondary" disabled>Copy summary</button>
+                  <button type="button" data-report="/report.json?download=1" class="button button-secondary" disabled>Download JSON</button>
+                </div>
               </div>
             </div>
           </div>
@@ -790,7 +831,7 @@
         <h2 id="mission-title">Sweeping your device…</h2>
         <p class="mission-ticker" id="mission-ticker">Initializing live security engines…</p>
         <div class="mission-bar-wrap">
-          <progress class="mission-progress" id="mission-progress" value="0" max="100"></progress>
+          <progress class="mission-progress" id="mission-progress" aria-label="Mission scan progress" value="0" max="100"></progress>
           <span class="mission-bar-sheen" aria-hidden="true"></span>
         </div>
       </div>
@@ -1005,7 +1046,7 @@
         <h2 id="pentest-modal-title">Running safe local attack simulations…</h2>
         <p class="mission-ticker" id="pentest-modal-ticker">Strictly local, non-destructive probes — zero external hosts contacted.</p>
         <div class="mission-bar-wrap">
-          <progress class="mission-progress" id="pentest-modal-progress" max="100" value="6"></progress>
+          <progress class="mission-progress" id="pentest-modal-progress" aria-label="Pen-test simulation progress" max="100" value="6"></progress>
           <span class="mission-bar-sheen" aria-hidden="true"></span>
         </div>
       </div>
@@ -1281,5 +1322,6 @@
       </div>
     </div>
   </dialog>
+  <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

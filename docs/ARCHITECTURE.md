@@ -66,7 +66,7 @@ The public site runs separately from the installed product.
 | Desktop runtime | `wardr/server.py`, `wardr/state.py`, `wardr/static/` | Dashboard, background work, and local state |
 | Device posture and repair | `wardr/checks.py`, `wardr/remediation.py` | Check ID, status, severity, evidence, risk, next step, dry-run preview, and rollback-safe allowlisted repairs |
 | Local exposure and surface audit | `wardr/exposure.py`, `wardr/surface.py` | TCP/UDP bindings, bind scope, risky exposed database/AI ports, and loopback TLS checks |
-| Event monitoring, FIM, and hunting | `wardr/monitor.py`, `wardr/fim.py`, `wardr/hunting.py` | Retained observations (up to 2,000), persistent host baselines, SHA-256 config FIM, and built-in + signed declarative hunting alerts |
+| Event monitoring, FIM, and hunting | `wardr/monitor.py`, `wardr/file_activity.py`, `wardr/fim.py`, `wardr/hunting.py` | Retained observations (up to 2,000), persistent host baselines, SHA-256 config FIM, and built-in + signed declarative hunting alerts |
 | Software & AI surface assessment | `wardr/inventory.py`, `wardr/assessment.py`, `wardr/intel.py` | Incremental CycloneDX auto-discovery, AI/MCP hygiene checks, OSV + Rapid-Defense Feed matching, and CISA KEV context |
 | Signed Rapid-Defense Feeds | `wardr/feeds.py` | Offline/HTTPS Ed25519-verified declarative rules, rapid advisories, and allowlisted mitigation IDs (zero remote code execution) |
 | Sanitized central reporting & Threat Network | `wardr/reporting.py`, `wardr/threat_network.py` | Opt-in client-side PII/secret redaction, preview/export/HTTPS submission, and self-hostable zero-day clustering + signed feed publishing |
@@ -151,6 +151,67 @@ verification, single hard-link checks, and absence of extended ACLs. Rollback
 additionally verifies `st_dev`, `st_ino`, `st_size`, and `st_mtime_ns` to
 protect against file replacement and Linux ext4 inode reuse. Other findings
 include guidance for manual remediation.
+
+## Continuous monitoring and the shield
+
+The monitor samples remote logins and outbound connections independently.
+If one reader fails, the other can still raise alerts. Missing or partial
+socket tables and unreadable login data limit coverage. In Machine Guard,
+an incomplete check with no findings is marked unknown. High-priority
+findings still take precedence on the shield.
+
+The local event store keeps the latest observation per identity. A remote
+login uses the user, terminal and origin. A suspicious outbound connection
+uses its alert identifier and destination. Repeated samples refresh the
+same row, including after a Wardr restart. Older records cannot move its
+timestamp backward. Hunting reviews the last 24 hours of retained evidence,
+so an alert can remain after a session ends. Check the latest Machine Guard
+sample before taking action. An alert alone does not establish compromise.
+
+The first successful sample establishes a baseline for TCP listeners and,
+on macOS, launch items. A successful empty sample stores an empty item
+marker in SQLite. This lets Wardr flag the first new item even after a
+restart. A failed read leaves the baseline uninitialized or unchanged.
+Sampling can miss short-lived activity between polls.
+
+### File activity
+
+Each monitor holds its own in-memory file metadata and a two-minute window
+of distinct changed paths. The file activity reader never opens document
+contents. Events retain the folder number and counts only. Sampling is
+bounded to eight roots, 2,048 entries each and two subdirectory levels.
+The reader skips symbolic links and Windows reparse points. A gap longer
+than two minutes resets the comparison. Missing, capped or inaccessible
+sources limit coverage. Configure local data roots with `WARDR_WATCH_DIRS`.
+
+Five paired renames adding a shared suffix, or a newly observed recovery
+note filename alongside at least three rewrites or paired renames, raise
+a high-priority alert. Twenty distinct rewrites alone raise a medium
+warning. Emitting a signal clears that folder's burst window. Backups and
+bulk edits can trigger alerts. Low-volume changes, files outside the
+sample and changes during downtime can escape detection.
+
+### Security controls
+
+The scan snapshot saves the last conclusive result per tracked control.
+A fail following a pass raises an event even if intervening readings were
+unknown. Initial failures stay in the ordinary checklist. A change of
+host or platform starts a new comparison. Wardr compares raw OS readings
+before applying user dispositions. It cannot establish authorization.
+The file integrity monitor also reports changes to SSH server settings,
+authorized keys and hosts files. An unreadable or malformed saved baseline
+raises an alert and requires explicit review before replacement.
+
+### Exploitation priorities
+
+The cached CISA identifier and ransomware indexes cover the full downloaded
+catalog. The public preview contains only the latest 25 entries. Wardr
+recomputes matches on retained version findings using advisory IDs and aliases.
+A partial index preserves previously recorded KEV hits with a warning.
+An absent, invalid, future or older-than-seven-days refresh time prompts
+a refresh without suppressing positive matches. The plan keeps urgent
+telemetry first, then ransomware-linked KEVs, other KEVs and other
+urgent work. KEV membership does not establish compromise of this host.
 
 ## Local state
 

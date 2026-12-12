@@ -39,7 +39,28 @@ function applyTheme(theme) {
   if (btn) {
     btn.textContent = mode === "dark" ? "☀ Light" : "☾ Dark";
     btn.setAttribute("aria-label", mode === "dark" ? "Switch to light mode" : "Switch to dark mode");
-    btn.setAttribute("aria-pressed", String(mode === "dark"));
+  }
+}
+function showToast(text, tone = "ok") {
+  const stack = element("toast-stack");
+  if (!stack || !text) return;
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.dataset.tone = tone;
+  toast.textContent = text;
+  stack.append(toast);
+  window.setTimeout(() => {
+    toast.remove();
+  }, 3600);
+}
+async function copyToClipboard(text, okLabel = "Copied to clipboard") {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okLabel, "ok");
+    return true;
+  } catch {
+    showToast("Copy failed — select and press Ctrl/Cmd+C", "warn");
+    return false;
   }
 }
 const state = {
@@ -49,12 +70,23 @@ const state = {
   overviewFilter: "all",
   checkSearch: "",
   checkCategory: "all",
+  checkExpandedAll: false,
+  eventSearch: "",
+  eventFilter: "all",
+  egressSearch: "",
+  egressShowAll: false,
   guard: null,
   pendingGuard: false,
   guardNotice: null,
+  guardRefreshed: 0,
   wmInspectResult: null,
   wmInspectNotice: null,
   pendingWmInspect: false,
+  pendingWmMode: null,
+  supplyChainError: null,
+  draftScanProfile: "medium",
+  reportNotesDirty: false,
+  reportNotesTimer: null,
   defense: null,
   defenseTab: "matrix",
   audienceMode: initialAudienceMode(),
@@ -271,6 +303,8 @@ function renderControls() {
   const refreshing = state.pendingIntel || intel?.state === "running";
   const scanDisabled = !state.connected || scanning || fixing;
   element("checklist-fix-all").disabled = scanDisabled;
+  if (element("checklist-page-fix-all")) element("checklist-page-fix-all").disabled = scanDisabled;
+  if (element("copy-report-summary")) element("copy-report-summary").disabled = !state.connected || !scan?.updated_at;
   element("workflow-fix-all").disabled = scanDisabled;
   element("hero-fix-button").disabled = scanDisabled;
   element("hero-scan-depth").disabled = scanDisabled;
@@ -336,11 +370,11 @@ function renderControls() {
   const wmBusy = !state.connected || state.pendingWmInspect;
   if (element("wm-inspect-text-btn")) {
     element("wm-inspect-text-btn").disabled = wmBusy;
-    setText("wm-inspect-text-btn", state.pendingWmInspect ? "Inspecting…" : "Inspect pasted text");
+    setText("wm-inspect-text-btn", state.pendingWmInspect && state.pendingWmMode === "text" ? "Inspecting…" : "Inspect pasted text");
   }
   if (element("wm-inspect-path-btn")) {
     element("wm-inspect-path-btn").disabled = wmBusy;
-    setText("wm-inspect-path-btn", state.pendingWmInspect ? "Inspecting…" : "Inspect file / folder");
+    setText("wm-inspect-path-btn", state.pendingWmInspect && state.pendingWmMode === "path" ? "Inspecting…" : "Inspect file / folder");
   }
   renderDefenseControls();
   renderUpdates();
@@ -725,7 +759,7 @@ function showPosture(data) {
 
   const verdict = [];
   if (threats.status === "threat") {
-    verdict.push("Active threat detected right now. Review the alert panel below immediately.");
+    verdict.push("High-priority activity detected. Review the alerts and their timestamps.");
   }
   if (posture.failed > 0) {
     const fixText = posture.fixable > 0 ? " (" + plural(posture.fixable, "automatic fix") + " ready)" : "";
@@ -826,7 +860,7 @@ function showThreats(threats, monitor, monitoringGap) {
   const sourcesTotal = threats?.sources_total ?? (monitor?.coverage?.length || 0);
 
   if (status === "threat") {
-    setText("threat-headline", plural(count, "active threat") + " detected right now");
+    setText("threat-headline", plural(count, "recent alert") + " to review");
     setText("threat-subtitle", "Wardr's continuous radar flagged high-priority activity in the last "
       + plural(threats.lookback_hours || 24, "hour") + ". Review and investigate immediately.");
     setText("threat-pill", "Active threat");
@@ -944,10 +978,17 @@ function showScan(scan) {
   renderFindings("priority-list", overviewShown, ready ? overviewEmpty : waiting);
 
   setText("checklist-subtitle", ready
-    ? plural(passed.length, "secured")
+    ? numberFormat.format(passed.length) + " secured"
       + queueSummary
-      + " · " + plural(attention.length, "open finding") + " · " + plural(unknown.length, "unverified")
+      + " · " + plural(attention.length, "open finding") + " · " + numberFormat.format(unknown.length) + " unverified"
     : waiting);
+  const pageFixAll = element("checklist-page-fix-all");
+  if (pageFixAll) {
+    pageFixAll.hidden = !(ready && openTotal > 0);
+    if (openTotal > 0) {
+      setText("checklist-page-fix-all-label", "Review " + plural(openTotal, "item"));
+    }
+  }
   setText("last-scan", scanDate ? "Last full scan " + scanDate : "No scan recorded");
   setText("report-detail", scanDate
     ? "Visual Red / Amber / Green report based on the scan completed " + scanDate + "."
@@ -985,12 +1026,26 @@ function showScan(scan) {
       .toLowerCase();
     return hay.includes(q);
   });
+  const hasActiveFilter = Boolean(q || catFilter !== "all" || filter !== "all");
+  if (element("checklist-match-count")) {
+    setText("checklist-match-count", ready
+      ? (hasActiveFilter
+        ? "Showing " + numberFormat.format(shown.length) + " of " + numberFormat.format(checks.length) + " checks"
+        : numberFormat.format(checks.length) + " total checks")
+      : "");
+  }
+  if (element("check-reset-filters")) {
+    element("check-reset-filters").hidden = !hasActiveFilter;
+  }
   const empty = (q || catFilter !== "all") ? "No checks match your current search or category filter."
     : filter === "attention" ? "No checks flagged for action in this scan."
     : filter === "secured" ? "No checks are marked secured yet."
     : filter === "unknown" ? "No checks are marked unable to verify."
     : "No checks were recorded in this scan.";
   renderFindings("full-checklist", shown, ready ? empty : waiting);
+  if (state.checkExpandedAll) {
+    for (const det of element("full-checklist").querySelectorAll("details.finding")) det.open = true;
+  }
 }
 
 function coverageRow(item) {
@@ -1094,8 +1149,27 @@ function showMonitoring(monitor, scan) {
     element("coverage-list").replaceChildren(...coverage.map(coverageRow));
   });
 
-  const events = monitor.events || [];
-  const empty = checked ? "No unexpected changes recorded by the continuous scanner." : "Events will appear here when Wardr detects a change.";
+  const allEvents = monitor.events || [];
+  const evQ = (state.eventSearch || "").trim().toLowerCase();
+  const evFilter = state.eventFilter || "all";
+  const events = allEvents.filter((ev) => {
+    const sev = String(ev.severity || "info").toLowerCase();
+    if (evFilter === "high" && sev !== "high" && sev !== "critical") return false;
+    if (evFilter === "medium" && sev !== "medium") return false;
+    if (evFilter === "info" && sev !== "info" && sev !== "low") return false;
+    if (!evQ) return true;
+    return [ev.title, ev.detail, ev.source, ev.severity].filter(Boolean).join(" ").toLowerCase().includes(evQ);
+  });
+  if (element("events-match-count")) {
+    setText("events-match-count", allEvents.length
+      ? (events.length === allEvents.length
+        ? plural(allEvents.length, "event")
+        : "Showing " + numberFormat.format(events.length) + " of " + numberFormat.format(allEvents.length))
+      : "");
+  }
+  const empty = (evQ || evFilter !== "all")
+    ? "No events match your current search or severity filter."
+    : checked ? "No unexpected changes recorded by the continuous scanner." : "Events will appear here when Wardr detects a change.";
   replaceWhenChanged("event-list", [events, empty], () => {
     element("event-list").replaceChildren(...(events.length ? events.map(eventCard) : [make("p", "empty", empty)]));
   });
@@ -1684,14 +1758,14 @@ async function poll() {
     || state.defense?.pentest?.fix_running || state.pendingPentestFix
   );
   if (state.view === "defense" && state.connected) await refreshDefense(pentestActive);
-  if (state.view === "guard" && state.connected) await refreshGuard();
+  if (state.view === "guard" && state.connected) await refreshGuard(false);
   if (element("updates-dialog").open && updateWorking()) await refreshUpdates();
   if (generation !== pollGeneration || state.needsLaunch) return;
   const busy = state.awaitingSso
-    || state.data?.scan.state === "running" || state.data?.intel.state === "running"
+    || state.data?.scan?.state === "running" || state.data?.intel?.state === "running"
     || state.data?.fix_batch?.state === "running"
     || pentestActive
-    || state.defense?.exposure.running || (element("updates-dialog").open && updateWorking());
+    || state.defense?.exposure?.running || (element("updates-dialog").open && updateWorking());
   const delay = state.awaitingSso ? 600 : document.hidden ? 25000 : busy ? 450 : 8000;
   pollTimer = window.setTimeout(poll, delay);
 }
@@ -1784,7 +1858,12 @@ function refreshUpdates() {
     })
     .finally(() => {
       if (updateRequest !== pending) return;
-      updateRequest = null;
+      guardRequest = null;
+    state.guard = null;
+    state.guardRefreshed = 0;
+    state.wmInspectResult = null;
+    state.wmInspectNotice = null;
+    updateRequest = null;
       renderUpdates();
     });
   updateRequest = pending;
@@ -1833,8 +1912,16 @@ async function openReport(event) {
   try {
     const blob = await request(report, undefined, "blob");
     const url = URL.createObjectURL(blob);
-    if (report.endsWith(".html")) {
-      window.location.assign(url);
+    if (report.endsWith(".html") && !report.includes("download=1")) {
+      const opened = window.open(url, "_blank", "noopener");
+      if (!opened) {
+        const download = make("a");
+        download.href = url;
+        download.download = report.startsWith("/plan.") ? "wardr-plan.html" : "wardr-report.html";
+        download.click();
+        showToast("Downloaded HTML report", "ok");
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     } else {
       const download = make("a");
       download.href = url;
@@ -1844,6 +1931,7 @@ async function openReport(event) {
       download.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30000);
       setText("announcer", "Report downloaded.");
+      showToast("Downloaded " + download.download, "ok");
     }
   } catch (error) {
     state.actionNotice = { error: true, text: errorText(error, "Wardr could not open the report.") };
@@ -1875,11 +1963,23 @@ const fallbackScanProfiles = [
   },
 ];
 
+function updateScanDialogSelection() {
+  const profiles = state.data?.scan_profiles?.length ? state.data.scan_profiles : fallbackScanProfiles;
+  for (const card of document.querySelectorAll("#scan-options .scan-option")) {
+    const radio = card.querySelector('input[type="radio"]');
+    const isSel = radio?.value === state.draftScanProfile;
+    card.dataset.selected = String(isSel);
+    if (radio) radio.checked = isSel;
+  }
+  const chosen = profiles.find((p) => p.id === state.draftScanProfile) || profiles[1];
+  setText("confirm-scan-dialog", "Start " + chosen.label);
+}
+
 function renderScanDialog() {
   const profiles = state.data?.scan_profiles?.length ? state.data.scan_profiles : fallbackScanProfiles;
   const container = element("scan-options");
   container.replaceChildren(...profiles.map((profile) => {
-    const selected = state.selectedScanProfile === profile.id;
+    const selected = state.draftScanProfile === profile.id;
     const card = make("label", "scan-option");
     card.dataset.selected = String(selected);
     const radio = make("input");
@@ -1888,8 +1988,8 @@ function renderScanDialog() {
     radio.value = profile.id;
     radio.checked = selected;
     radio.addEventListener("change", () => {
-      state.selectedScanProfile = profile.id;
-      renderScanDialog();
+      state.draftScanProfile = profile.id;
+      updateScanDialogSelection();
     });
 
     const body = make("div");
@@ -1918,11 +2018,11 @@ function renderScanDialog() {
     card.append(radio, body);
     return card;
   }));
-  const chosen = profiles.find((p) => p.id === state.selectedScanProfile) || profiles[1];
-  setText("confirm-scan-dialog", "Start " + chosen.label);
+  updateScanDialogSelection();
 }
 
 function openScanDialog() {
+  state.draftScanProfile = state.selectedScanProfile;
   element("scan-dialog-error").hidden = true;
   renderScanDialog();
   element("scan-dialog").showModal();
@@ -2079,7 +2179,18 @@ function renderGreenChecklistModal() {
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) state.greenSelectedIds.add(check.id);
       else state.greenSelectedIds.delete(check.id);
-      renderGreenChecklistModal();
+      row.dataset.checked = String(checkbox.checked);
+      const allItems = openActionableChecks(state.data?.scan);
+      const selCount = allItems.filter((c) => state.greenSelectedIds.has(c.id)).length;
+      const selectAll = element("green-select-all");
+      selectAll.checked = selCount === allItems.length && allItems.length > 0;
+      selectAll.indeterminate = selCount > 0 && selCount < allItems.length;
+      setText("green-selected-counter", numberFormat.format(selCount) + " of " + numberFormat.format(allItems.length) + " selected");
+      const markBtn = element("green-mark-fixed-btn");
+      markBtn.disabled = state.pendingGreenApply || selCount === 0;
+      setText("green-mark-fixed-btn", selCount === allItems.length && selCount > 0
+        ? "Verify all"
+        : selCount > 0 ? "Verify " + numberFormat.format(selCount) + " selected" : "Verify & Confirm");
     });
 
     const content = make("div", "green-item-content");
@@ -2118,9 +2229,11 @@ function renderGreenChecklistModal() {
       settingsBtn.addEventListener("click", () => openCheckSettings(check.id));
       actions.append(settingsBtn);
     }
-    if (check.reference?.url) {
-      const guideLink = make("a", "button button-secondary button-small", (check.reference.label || "How-to guide") + " ↗");
-      guideLink.href = check.reference.url;
+    const primaryRef = Array.isArray(check.references) && check.references.length ? check.references[0] : check.reference;
+    const validRefUrl = primaryRef?.url ? httpUrl(primaryRef.url) : null;
+    if (validRefUrl) {
+      const guideLink = make("a", "button button-secondary button-small", (primaryRef.label || "How-to guide") + " ↗");
+      guideLink.href = validRefUrl.href;
       guideLink.target = "_blank";
       guideLink.rel = "noopener noreferrer";
       actions.append(guideLink);
@@ -2490,8 +2603,9 @@ function renderDefenseControls() {
   const pentestBusy = testing || hardening;
   element("run-pentest-top").disabled = !state.connected || pentestBusy;
   setText("run-pentest-top", hardening ? "Hardening…" : testing ? "Simulating attacks…" : "Run Self-Pen-Test");
+  const probeCount = state.defense?.pentest?.modules?.length || state.defense?.pentest?.result?.total_tests || 8;
   element("run-pentest-full").disabled = !state.connected || pentestBusy;
-  setText("run-pentest-full", hardening ? "Hardening…" : testing ? "Simulating attacks…" : "Run Full Self-Pen-Test (6 Probes)");
+  setText("run-pentest-full", hardening ? "Hardening…" : testing ? "Simulating attacks…" : "Run Full Self-Pen-Test (" + numberFormat.format(probeCount) + " Probes)");
   element("pentest-fix-all").disabled = !state.connected || pentestBusy;
   element("pentest-lab-fix-all").disabled = !state.connected || pentestBusy;
   for (const btn of document.querySelectorAll("[data-pentest-module], [data-pentest-fix], [data-pentest-disp]")) {
@@ -2548,7 +2662,9 @@ function buildPentestActionButtons(test) {
       wrap.append(btn);
     }
     if (f.settings_check_id) {
-      const sBtn = make("button", "button button-settings button-small", "Open Firewall Settings ↗");
+      const checkObj = state.data?.scan?.checks?.find((c) => c.id === f.settings_check_id);
+      const sLabel = (checkObj?.action_guide?.settings_label || "Open System Settings") + " ↗";
+      const sBtn = make("button", "button button-settings button-small", sLabel);
       sBtn.type = "button";
       sBtn.addEventListener("click", () => openCheckSettings(f.settings_check_id));
       wrap.append(sBtn);
@@ -2567,9 +2683,15 @@ function buildPentestActionButtons(test) {
 function buildPentestTodoRow(test) {
   const li = make("li", "workflow-todo-item");
   const textWrap = make("div");
-  const primaryFinding = (test.findings || [])[0];
-  textWrap.append(make("strong", null, primaryFinding?.title || test.title));
-  textWrap.append(make("span", null, shortSnippet(primaryFinding?.detail || test.remediation || test.plain_summary, 180)));
+  const findings = test.findings || [];
+  const headline = findings.length > 1
+    ? test.title + " (" + numberFormat.format(findings.length) + " findings)"
+    : (findings[0]?.title || test.title);
+  const summaryText = findings.length > 1
+    ? findings.map((f) => f.title).join(" · ")
+    : (findings[0]?.detail || test.remediation || test.plain_summary);
+  textWrap.append(make("strong", null, headline));
+  textWrap.append(make("span", null, shortSnippet(summaryText, 220)));
   const buttons = buildPentestActionButtons(test);
   if (buttons) textWrap.append(buttons);
   const badges = make("div", "workflow-todo-badges");
@@ -2686,8 +2808,9 @@ function renderPentestLab(pentest) {
     setText("pentest-ran-at", result.ran_at ? "Last simulated " + humanDate(result.ran_at) + " (" + result.duration_ms + " ms)" : "");
   } else {
     hero.dataset.verdict = "idle";
+    const totalProbes = state.defense?.pentest?.modules?.length || 8;
     setText("pentest-verdict-title", "Authorized Local Attack Simulator");
-    setText("pentest-verdict-summary", "Safely probes your own device across 6 real attacker techniques (Wi-Fi port exposure, infostealer secret harvest, startup backdoors, PATH hijacks, firewall boundaries, and a live tamper canary) to prove your defenses hold.");
+    setText("pentest-verdict-summary", "Safely probes your own device across " + numberFormat.format(totalProbes) + " real attacker techniques (Wi-Fi port exposure, infostealer secret harvest, startup backdoors, PATH hijacks, firewall boundaries, outbound packet & proxy leaks, remote intruders/watermarks, and a live tamper canary) to prove your defenses hold.");
     setText("pentest-score-val", "—");
     setText("pentest-score-sub", "Run to prove defenses");
     setText("pentest-ran-at", "Not run yet on this device");
@@ -2727,7 +2850,8 @@ function renderPentestLab(pentest) {
   replaceWhenChanged("pentest-list", [state.audienceMode, tests], () => {
     const target = element("pentest-list");
     if (!tests.length) {
-      target.replaceChildren(make("p", "empty", "Click “Run Full Self-Pen-Test” above to safely simulate all 6 real attacker techniques against this device."));
+      const totalProbes = state.defense?.pentest?.modules?.length || 8;
+      target.replaceChildren(make("p", "empty", "Click “Run Full Self-Pen-Test” above to safely simulate all " + numberFormat.format(totalProbes) + " real attacker techniques against this device."));
       return;
     }
     target.replaceChildren(...tests.map((test) => {
@@ -3102,7 +3226,10 @@ function metricList(id, values) {
     target.replaceChildren(...values.map(([label, count, tone]) => {
       const tile = make("div", "defense-metric");
       tile.dataset.tone = tone || "unknown";
-      tile.append(make("span", null, label), make("strong", null, numberFormat.format(count)));
+      const display = typeof count === "number" && Number.isFinite(count)
+        ? numberFormat.format(count)
+        : String(count ?? "—");
+      tile.append(make("span", null, label), make("strong", null, display));
       return tile;
     }));
   });
@@ -3192,9 +3319,10 @@ function renderExposure(exposure) {
     element("exposure-list").replaceChildren(...shown.map((listener) => {
       const row = make("tr");
       const address = listener.address.includes(":") ? "[" + listener.address + "]" : listener.address;
+      const familyTag = listener.family ? " (" + String(listener.family).toUpperCase() + ")" : "";
       const owner = [listener.process, listener.pid && "PID " + listener.pid,
         Number.isInteger(listener.uid) && "UID " + listener.uid].filter(Boolean);
-      row.append(make("td", "socket-endpoint", listener.protocol.toUpperCase() + " " + address + ":" + listener.port),
+      row.append(make("td", "socket-endpoint", listener.protocol.toUpperCase() + " " + address + ":" + listener.port + familyTag),
         make("td", null, exposureScopes[listener.scope] || "Unclassified"), make("td", null, owner.join(" · ") || "Unavailable"));
       return row;
     }));
@@ -3241,6 +3369,8 @@ function renderSoftware(software) {
   const totals = result?.summary;
   metricList("software-counts", totals ? [
     ["Published matches", totals.matched_findings],
+    ["Known exploited", totals.known_exploited_findings, totals.known_exploited_findings ? "critical" : "neutral"],
+    ["Ransomware use", totals.ransomware_findings, totals.ransomware_findings ? "critical" : "neutral"],
     ["Packages in inventory", result.inventory.identified_packages],
     ["Coverage gaps", totals.coverage_gaps],
   ] : []);
@@ -3248,6 +3378,9 @@ function renderSoftware(software) {
   if (result) {
     const notes = [
       result.scope,
+      result.kev?.stale && "Refresh the CISA catalog. Wardr could not verify a download within the past seven days.",
+      result.kev && !result.kev.ransomware_index_complete && "Refresh the catalog for full ransomware campaign coverage.",
+      totals.omitted_findings && "CISA counts cover retained matches only. Reassess after refreshing the catalog.",
       plural(result.advisories.input_records, "advisory record") + " supplied · "
         + plural(result.inventory.skipped_components, "component") + " skipped.",
       plural(totals.packages_without_advisory_entries, "package") + " had no matching entry in this import.",
@@ -3266,9 +3399,12 @@ function renderSoftware(software) {
   }
   defenseList("software", result?.findings || [], (finding) => defenseFinding(
     finding, finding.package + " " + finding.version, finding.advisory_id + " · " + finding.ecosystem,
-    finding.known_exploited ? ["CISA listed", "critical"]
+    finding.ransomware_use ? ["Known ransomware use", "critical"]
+      : finding.previous_kev_match ? ["Previous KEV match", "critical"]
+      : finding.known_exploited ? ["CISA KEV", "critical"]
       : [finding.severity === "unknown" ? "Unrated" : capitalized(finding.severity), finding.severity], [
       detailBlock("Published finding", finding.title),
+      ...(finding.kev_ids?.length ? [detailBlock("Known exploited vulnerabilities", finding.kev_ids.join(", "))] : []),
       detailBlock("Version evidence", finding.evidence),
       detailBlock("Recommended action", finding.remediation),
       referencesBlock([{ url: finding.source_url, label: "Open advisory in OSV" }]),
@@ -3417,6 +3553,10 @@ function selectDefenseTab(tab, focus = false) {
     button.tabIndex = selected ? 0 : -1;
     element(button.getAttribute("aria-controls")).hidden = !selected;
   }
+  const audGroup = document.querySelector("#defense-view .audience-toggle");
+  if (audGroup) {
+    audGroup.hidden = state.defenseTab !== "matrix" && state.defenseTab !== "pentest";
+  }
   renderDefense();
   if (focus) tab.focus();
 }
@@ -3548,12 +3688,18 @@ async function submitIssueReport() {
 
 function renderSupplyChain(sc) {
   if (!sc) return;
-  const result = sc.result;
+  const errBanner = element("supply-chain-error");
+  const activeErr = state.supplyChainError || sc.error || null;
+  if (errBanner) {
+    errBanner.hidden = !activeErr;
+    if (activeErr) setText("supply-chain-error", activeErr);
+  }
+  const result = activeErr ? null : sc.result;
   const checked = humanDate(result?.scanned_at);
   if (sc.running || state.pendingSupplyChain) {
     setText("supply-chain-status", "Scanning local repositories, npm lockfiles, global modules & runtimes…");
-  } else if (sc.error) {
-    setText("supply-chain-status", sc.error);
+  } else if (activeErr) {
+    setText("supply-chain-status", "Fix the folder path above and try again, or leave it blank to auto-scan default repo folders.");
   } else if (result) {
     const phpNote = result.php_runtime?.installed ? " · PHP " + result.php_runtime.version : "";
     setText("supply-chain-status", "Scanned " + checked + " (" + result.duration_ms + " ms) across "
@@ -3599,8 +3745,10 @@ function renderSupplyChain(sc) {
 async function runSupplyChainScan() {
   if (state.pendingSupplyChain) return;
   state.pendingSupplyChain = true;
+  state.supplyChainError = null;
   defenseNotice("");
   renderControls();
+  if (state.defense?.supply_chain) renderSupplyChain(state.defense.supply_chain);
   try {
     const customPath = element("supply-chain-path").value.trim();
     const payload = customPath ? { path: customPath } : {};
@@ -3612,8 +3760,10 @@ async function runSupplyChainScan() {
       : "Supply-chain scan clean — checked " + plural(result.packages_checked || 0, "package")
         + " across " + plural(result.manifests_scanned || 0, "manifest") + ".";
     defenseNotice(msg, result.total_findings > 0);
+    showToast(msg, result.total_findings > 0 ? "warn" : "ok");
   } catch (error) {
-    defenseNotice(errorText(error, "Could not complete supply-chain scan."), true);
+    state.supplyChainError = errorText(error, "Could not complete supply-chain scan.");
+    if (state.defense?.supply_chain) renderSupplyChain(state.defense.supply_chain);
   } finally {
     state.pendingSupplyChain = false;
     renderControls();
@@ -3709,8 +3859,22 @@ function openAccountOrAuth() {
   if (acct?.signed_in) {
     element("account-dialog-error").hidden = true;
     element("telemetry-preview-box").hidden = true;
+    element("account-signout-btn").hidden = false;
+    element("sync-telemetry-btn").disabled = false;
     element("account-dialog").showModal();
-  } else if (!acct?.offline) {
+  } else if (acct?.offline) {
+    element("account-dialog-error").hidden = true;
+    element("telemetry-preview-box").hidden = true;
+    setText("account-provider-pill", "Offline Mode");
+    element("account-provider-pill").dataset.tone = "unknown";
+    setText("acct-display-name", "Local air-gapped session");
+    setText("acct-display-email", "No sign-in required in --offline mode");
+    setText("acct-display-server", "Disabled (100% local loopback only)");
+    setText("acct-sync-status", "External update checks, cloud advisories, and telemetry sync are disabled while running in --offline mode.");
+    element("account-signout-btn").hidden = true;
+    element("sync-telemetry-btn").disabled = true;
+    element("account-dialog").showModal();
+  } else {
     setAuthMode(state.authMode);
     element("auth-gate-dialog").showModal();
   }
@@ -3996,7 +4160,21 @@ element("cancel-report").addEventListener("click", () => element("report-dialog"
 element("download-report").addEventListener("click", downloadIssueReport);
 element("submit-report").addEventListener("click", submitIssueReport);
 element("report-zero-day").addEventListener("change", refreshIssuePreview);
-element("report-notes").addEventListener("change", refreshIssuePreview);
+element("report-notes").addEventListener("input", () => {
+  state.reportNotesDirty = true;
+  window.clearTimeout(state.reportNotesTimer);
+  state.reportNotesTimer = window.setTimeout(() => {
+    state.reportNotesDirty = false;
+    refreshIssuePreview();
+  }, 350);
+});
+element("report-notes").addEventListener("change", () => {
+  window.clearTimeout(state.reportNotesTimer);
+  if (state.reportNotesDirty) {
+    state.reportNotesDirty = false;
+    refreshIssuePreview();
+  }
+});
 element("report-dialog").addEventListener("close", () => { state.reportTarget = null; state.reportDraft = null; });
 for (const id of ["software-sbom", "software-osv"]) element(id).addEventListener("change", renderControls);
 element("local-model-check").addEventListener("click", () => runModelAction(false));
@@ -4034,21 +4212,40 @@ window.addEventListener("focus", () => {
     refresh();
   }
 });
-element("cancel-scan-dialog").addEventListener("click", () => element("scan-dialog").close());
-element("confirm-scan-dialog").addEventListener("click", () => startScan(state.selectedScanProfile));
+element("cancel-scan-dialog").addEventListener("click", () => {
+  state.draftScanProfile = state.selectedScanProfile;
+  element("scan-dialog").close();
+});
+element("confirm-scan-dialog").addEventListener("click", () => {
+  state.selectedScanProfile = state.draftScanProfile;
+  renderControls();
+  startScan(state.selectedScanProfile);
+});
+element("scan-dialog").addEventListener("cancel", () => {
+  state.draftScanProfile = state.selectedScanProfile;
+});
 element("workflow-fix-all").addEventListener("click", triggerFixAll);
 element("checklist-fix-all").addEventListener("click", triggerFixAll);
+if (element("checklist-page-fix-all")) {
+  element("checklist-page-fix-all").addEventListener("click", triggerFixAll);
+}
 element("mission-fix-all").addEventListener("click", triggerFixAll);
 element("vrep-fix-all").addEventListener("click", triggerFixAll);
 element("cancel-script-dialog").addEventListener("click", () => element("script-confirm-dialog").close());
 element("confirm-script-dialog").addEventListener("click", () => {
   const target = state.pendingScriptTarget;
-  if (!target) return;
+  if (!target || state.pendingBatchFix) return;
   startBatchFix(target.ids, target.includeScripts);
 });
 element("close-mission-dialog").addEventListener("click", () => {
   element("mission-dialog").close();
+});
+element("mission-dialog").addEventListener("close", () => {
   if (state.data) renderWorkflowStage(state.data);
+});
+element("whats-new-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  dismissWhatsNew();
 });
 element("mission-open-report").addEventListener("click", () => {
   element("mission-dialog").close();
@@ -4107,20 +4304,18 @@ function buildPillarButton(pillar) {
     top,
     make("h3", "", pillar.title || ""),
     make("p", "guard-pillar-headline", pillar.headline || ""),
-    make("p", "guard-pillar-detail", pillar.detail || "")
+    make("p", "guard-pillar-detail", pillar.detail || ""),
+    make("span", "guard-pillar-cta", "Inspect details →")
   );
   btn.addEventListener("click", () => {
     const targetSection = "guard-section-" + pillar.id;
     if (state.view !== "guard") {
+      state.pendingGuardScroll = targetSection;
       window.location.hash = "#guard";
-      selectView(true);
-      renderGuard();
-      refreshGuard();
-    }
-    window.setTimeout(() => {
+    } else {
       const node = element(targetSection);
       if (node) node.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 60);
+    }
   });
   return btn;
 }
@@ -4147,7 +4342,15 @@ function guardRow(title, badgeText, badgeTone, meta, codeSnippet = "") {
   head.append(make("span", "guard-item-title", title), statusBadge(badgeText, badgeTone));
   row.append(head);
   if (meta) row.append(make("p", "guard-item-meta", meta));
-  if (codeSnippet) row.append(make("div", "guard-item-code", codeSnippet));
+  if (codeSnippet) {
+    const codeWrap = make("div", "guard-code-wrap");
+    codeWrap.append(make("div", "guard-item-code", codeSnippet));
+    const copyBtn = make("button", "button button-secondary button-small", "Copy");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", () => copyToClipboard(codeSnippet, "Copied snippet to clipboard"));
+    codeWrap.append(copyBtn);
+    row.append(codeWrap);
+  }
   return row;
 }
 
@@ -4159,38 +4362,45 @@ function renderWatermarkInspector() {
 
   notice.hidden = !state.wmInspectNotice;
   if (state.wmInspectNotice) {
-    notice.dataset.tone = state.wmInspectNotice.error ? "error" : "info";
+    notice.dataset.tone = state.wmInspectNotice.tone || (state.wmInspectNotice.error ? "error" : "info");
     notice.textContent = state.wmInspectNotice.text;
   }
 
   const res = state.wmInspectResult;
   if (!res) {
     copyBtn.hidden = true;
-    list.replaceChildren();
+    replaceWhenChanged("wm-inspector-results", "empty", () => {
+      list.replaceChildren();
+    });
     return;
   }
   const hasCleaned = res.mode === "text" && typeof res.cleaned_text === "string" && res.removed_invisible_chars > 0;
   copyBtn.hidden = !hasCleaned;
 
   const findings = res.findings || [];
-  if (!findings.length) {
-    const label = res.mode === "path"
-      ? "Scanned " + numberFormat.format(res.files_scanned || 0) + " file(s) in " + res.target
-      : "Inspected pasted text";
-    list.replaceChildren(
-      guardRow("Clean — no hidden watermarks, invisible Unicode, or covert payloads found", "Clean", "pass", label)
-    );
-    return;
-  }
-  const rows = [];
-  if (res.decoded_hidden_tags) {
-    rows.push(guardRow("Decoded invisible Unicode Tag message", "Hidden Payload", "high", "This hidden ASCII text was smuggled inside invisible U+E0000 characters:", res.decoded_hidden_tags));
-  }
-  for (const item of findings.slice(0, 40)) {
-    const loc = item.source + (item.line ? " (line " + item.line + ")" : "");
-    rows.push(guardRow(item.title, capitalized(item.severity || "medium"), item.severity || "medium", loc + " — " + (item.detail || "")));
-  }
-  list.replaceChildren(...rows);
+  replaceWhenChanged("wm-inspector-results", [res.mode, res.target, res.finding_count, res.decoded_hidden_tags, findings.length], () => {
+    if (!findings.length) {
+      const label = res.mode === "path"
+        ? "Scanned " + numberFormat.format(res.files_scanned || 0) + " file(s) in " + res.target
+        : "Inspected pasted text";
+      list.replaceChildren(
+        guardRow("Clean — no hidden watermarks, invisible Unicode, or covert payloads found", "Clean", "pass", label)
+      );
+      return;
+    }
+    const rows = [];
+    if (res.decoded_hidden_tags) {
+      rows.push(guardRow("Decoded invisible Unicode Tag message", "Hidden Payload", "high", "This hidden ASCII text was smuggled inside invisible U+E0000 characters:", res.decoded_hidden_tags));
+    }
+    for (const item of findings.slice(0, 40)) {
+      const loc = item.source + (item.line ? " (line " + item.line + ")" : "");
+      rows.push(guardRow(item.title, capitalized(item.severity || "medium"), item.severity || "medium", loc + " — " + (item.detail || "")));
+    }
+    if (findings.length > 40) {
+      rows.push(make("p", "muted-note", "Showing first 40 of " + numberFormat.format(findings.length) + " findings."));
+    }
+    list.replaceChildren(...rows);
+  });
 }
 
 function renderGuard() {
@@ -4233,32 +4443,39 @@ function renderGuard() {
   const intrBadge = element("guard-intruders-badge");
   intrBadge.dataset.tone = verdictTone(intr.verdict);
   intrBadge.textContent = intr.verdict === "green" ? "Clear" : intr.verdict === "red" ? "Alert" : "Review";
-  const intrRows = [];
-  for (const s of intr.remote_sessions || []) {
-    intrRows.push(guardRow("Active remote login: " + s.user, "Remote Session", "high", "Terminal " + s.tty + " from " + (s.remote_host || "remote host") + (s.started ? " · " + s.started : "")));
-  }
-  for (const t of intr.remote_tools || []) {
-    intrRows.push(guardRow(t.name + " (" + t.kind + ")", capitalized(t.severity || "medium"), t.severity || "medium", t.detail || ("PID " + t.pid)));
-  }
-  for (const u0 of intr.extra_uid0_accounts || []) {
-    intrRows.push(guardRow("Unexpected root-equivalent UID-0 account: " + u0, "Critical", "critical", "Non-root account with UID 0 has full superuser access."));
-  }
-  if (!intrRows.length) {
-    const localCount = intr.summary?.total_sessions || 0;
-    intrRows.push(guardRow("Only local activity detected — no remote intruders or remote-control tools", "All clear", "pass", plural(localCount, "local session") + " · 0 remote desktop/screen-sharing or reverse-tunnel apps running."));
-  }
-  element("guard-intruders-list").replaceChildren(...intrRows);
+  replaceWhenChanged("guard-intruders-list", [intr.verdict, intr.sessions_available, intr.remote_sessions, intr.remote_tools, intr.extra_uid0_accounts, intr.summary?.total_sessions], () => {
+    const intrRows = [];
+    if (intr.sessions_available === false) {
+      intrRows.push(guardRow("Login sessions unavailable", "Limited coverage", "medium", "Wardr could not read OS login sessions. Check account permissions and run Machine Guard again."));
+    }
+    for (const s of intr.remote_sessions || []) {
+      intrRows.push(guardRow("Active remote login: " + s.user, "Remote Session", "high", "Terminal " + s.tty + " from " + (s.remote_host || "remote host") + (s.started ? " · " + s.started : "")));
+    }
+    for (const t of intr.remote_tools || []) {
+      intrRows.push(guardRow(t.name + " (" + t.kind + ")", capitalized(t.severity || "medium"), t.severity || "medium", t.detail || ("PID " + t.pid)));
+    }
+    for (const u0 of intr.extra_uid0_accounts || []) {
+      intrRows.push(guardRow("Unexpected root-equivalent UID-0 account: " + u0, "Critical", "critical", "Non-root account with UID 0 has full superuser access."));
+    }
+    if (!intrRows.length) {
+      const localCount = intr.summary?.total_sessions || 0;
+      intrRows.push(guardRow("No remote sessions or tools detected", "Checked", "pass", plural(localCount, "local session") + " in the latest sample."));
+    }
+    element("guard-intruders-list").replaceChildren(...intrRows);
+  });
 
   const sshKeys = intr.ssh_authorized_keys?.keys || [];
-  const sshRows = sshKeys.map((k) => guardRow(
-    k.comment || k.type,
-    k.has_forced_command ? "Forced Command!" : k.type === "ssh-dss" ? "Weak DSA" : "Authorized",
-    k.has_forced_command ? "high" : k.type === "ssh-dss" ? "medium" : "pass",
-    k.file + " line " + k.line + " · " + k.type
-  ));
-  element("guard-ssh-keys-list").replaceChildren(
-    ...(sshRows.length ? sshRows : [guardRow("No remote SSH keys authorized", "Locked down", "pass", "No public keys are listed in ~/.ssh/authorized_keys.")])
-  );
+  replaceWhenChanged("guard-ssh-keys-list", sshKeys, () => {
+    const sshRows = sshKeys.map((k) => guardRow(
+      k.comment || k.type,
+      k.has_forced_command ? "Forced Command!" : k.type === "ssh-dss" ? "Weak DSA" : "Authorized",
+      k.has_forced_command ? "high" : k.type === "ssh-dss" ? "medium" : "pass",
+      k.file + " line " + k.line + " · " + k.type
+    ));
+    element("guard-ssh-keys-list").replaceChildren(
+      ...(sshRows.length ? sshRows : [guardRow("No remote SSH keys authorized", "Locked down", "pass", "No public keys are listed in ~/.ssh/authorized_keys.")])
+    );
+  });
 
   // 2. Hidden scripts & stealth processes
   const scr = result.scripts || {};
@@ -4267,25 +4484,25 @@ function renderGuard() {
   scrBadge.textContent = scr.verdict === "green" ? "Clean" : scr.verdict === "red" ? "Alert" : "Review";
   const sSum = scr.summary || {};
   metricList("guard-scripts-metrics", [
-    [numberFormat.format(sSum.rc_files_scanned || 0), "Shell profiles"],
-    [numberFormat.format(sSum.cron_jobs_seen || 0), "Cron jobs"],
-    [numberFormat.format(sSum.launch_plists_scanned || 0), "Startup agents"],
-    [numberFormat.format(sSum.git_hooks_scanned || 0), "Git hooks"],
-    [numberFormat.format(sSum.processes_inspected || 0), "Live processes"],
+    ["Shell profiles", sSum.rc_files_scanned || 0, "pass"],
+    ["Cron jobs", sSum.cron_jobs_seen || 0, "pass"],
+    ["Startup agents", sSum.launch_plists_scanned || 0, "pass"],
+    ["Git hooks", sSum.git_hooks_scanned || 0, "pass"],
+    ["Live processes", sSum.processes_inspected || 0, "pass"],
   ]);
-  const scrRows = [];
-  for (const item of [...(scr.process_findings || []), ...(scr.persistence_findings || [])]) {
-    scrRows.push(guardRow(
+  const allScrFindings = [...(scr.process_findings || []), ...(scr.persistence_findings || [])];
+  replaceWhenChanged("guard-scripts-list", allScrFindings, () => {
+    const scrRows = allScrFindings.map((item) => guardRow(
       item.title,
       capitalized(item.severity || "medium"),
       item.severity || "medium",
       item.category + " · " + item.source + (item.line ? " (line " + item.line + ")" : ""),
       item.snippet || ""
     ));
-  }
-  element("guard-scripts-list").replaceChildren(
-    ...(scrRows.length ? scrRows : [guardRow("No hidden scripts, malicious cron jobs, or stealth processes detected", "Clean", "pass", "Shell startup files, scheduled tasks, startup agents, git hooks, and live processes look normal.")])
-  );
+    element("guard-scripts-list").replaceChildren(
+      ...(scrRows.length ? scrRows : [guardRow("No hidden scripts, malicious cron jobs, or stealth processes detected", "Clean", "pass", "Shell startup files, scheduled tasks, startup agents, git hooks, and live processes look normal.")])
+    );
+  });
 
   // 3. Outbound packets & network integrity
   const eg = result.egress || {};
@@ -4293,44 +4510,83 @@ function renderGuard() {
   egBadge.dataset.tone = verdictTone(eg.verdict);
   egBadge.textContent = eg.verdict === "green" ? "Normal" : eg.verdict === "red" ? "Alert" : "Review";
   const eSum = eg.summary || {};
+  const socketsComplete = eg.coverage?.length > 0 && eg.coverage.every((source) => source.available === true);
   metricList("guard-egress-metrics", [
-    [numberFormat.format(eSum.active_apps_count || 0), "Apps talking out"],
-    [numberFormat.format(eSum.public_connections || 0), "Internet sockets"],
-    [numberFormat.format(eSum.lan_connections || 0), "LAN sockets"],
-    [numberFormat.format(eSum.suspicious_count || 0), "Suspicious alerts"],
-    [eSum.proxy_active ? "Active" : "None", "Traffic proxy"],
+    ["Apps talking out", eSum.active_apps_count || 0, "pass"],
+    ["Internet sockets", eSum.public_connections || 0, "pass"],
+    ["LAN sockets", eSum.lan_connections || 0, "pass"],
+    ["Suspicious alerts", eSum.suspicious_count || 0, (eSum.suspicious_count || 0) > 0 ? "high" : "pass"],
+    ["Traffic proxy", eSum.proxy_active ? "Active" : "None", eSum.proxy_active ? "medium" : "pass"],
   ]);
-  const egAlertRows = [];
-  for (const a of eg.alerts || []) {
-    egAlertRows.push(guardRow(a.title, capitalized(a.severity || "high"), a.severity || "high", (a.plain_reason || "") + (a.remediation ? " " + a.remediation : "")));
-  }
-  for (const h of eg.hosts?.suspicious_redirects || []) {
-    egAlertRows.push(guardRow("Hosts file hijack: " + h.domain + " → " + h.target, "High", "high", h.reason));
-  }
-  if (eg.proxy?.active) {
-    const srcs = [...(eg.proxy.os_proxies || []), ...(eg.proxy.env_proxies || [])].map((p) => p.source + ": " + p.value);
-    for (const pac of eg.proxy.pac_urls || []) srcs.push("PAC: " + pac);
-    egAlertRows.push(guardRow("Active traffic proxy configured", "Review", "medium", srcs.join(" · ")));
-  }
-  if (!egAlertRows.length) {
-    const dnsStr = (eg.dns_servers || []).slice(0, 3).join(", ") || "system default";
-    egAlertRows.push(guardRow("No suspicious outbound shells, hosts hijacks, or hidden proxies", "Clean", "pass", "DNS resolvers: " + dnsStr + " · System hosts file has no security-domain redirects."));
-  }
-  element("guard-egress-alerts").replaceChildren(...egAlertRows);
+  replaceWhenChanged("guard-egress-alerts", [eg.alerts, eg.coverage, eg.hosts?.readable, eg.hosts?.suspicious_redirects, eg.proxy, eg.dns_servers], () => {
+    const egAlertRows = [];
+    for (const a of eg.alerts || []) {
+      egAlertRows.push(guardRow(a.title, capitalized(a.severity || "high"), a.severity || "high", (a.plain_reason || "") + (a.remediation ? " " + a.remediation : "")));
+    }
+    for (const h of eg.hosts?.suspicious_redirects || []) {
+      egAlertRows.push(guardRow("Hosts file hijack: " + h.domain + " → " + h.target, "High", "high", h.reason));
+    }
+    if (eg.proxy?.active) {
+      const srcs = [...(eg.proxy.os_proxies || []), ...(eg.proxy.env_proxies || [])].map((p) => p.source + ": " + p.value);
+      for (const pac of eg.proxy.pac_urls || []) srcs.push("PAC: " + pac);
+      egAlertRows.push(guardRow("Active traffic proxy configured", "Review", "medium", srcs.join(" · ")));
+    }
+    if (!socketsComplete) {
+      const missing = (eg.coverage || []).filter((source) => source.available !== true).map((source) => source.label);
+      egAlertRows.push(guardRow("Incomplete outbound socket data", "Limited coverage", "medium", (missing.join(", ") || "Socket tables") + " could not be read in full. Check account permissions and run Machine Guard again."));
+    }
+    if (eg.hosts?.readable !== true) {
+      egAlertRows.push(guardRow("Hosts file unavailable", "Limited coverage", "medium", "Wardr could not verify security domain redirects."));
+    }
+    if (!egAlertRows.length) {
+      const dnsStr = (eg.dns_servers || []).slice(0, 3).join(", ") || "system default";
+      egAlertRows.push(guardRow("No suspicious outbound shells, hosts hijacks, or hidden proxies", "Clean", "pass", "DNS resolvers: " + dnsStr + " · System hosts file has no security-domain redirects."));
+    }
+    element("guard-egress-alerts").replaceChildren(...egAlertRows);
+  });
 
   const apps = eg.apps || [];
-  element("guard-egress-table").hidden = !apps.length;
-  element("guard-egress-empty").hidden = apps.length > 0;
-  if (apps.length) {
-    element("guard-egress-tbody").replaceChildren(...apps.slice(0, 30).map((app) => {
+  const egQuery = (state.egressSearch || "").trim().toLowerCase();
+  const filteredApps = egQuery
+    ? apps.filter((app) => {
+      const hay = [app.process, ...(app.sample_destinations || []), app.risk].filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(egQuery);
+    })
+    : apps;
+  const visibleApps = state.egressShowAll ? filteredApps : filteredApps.slice(0, 20);
+  if (element("guard-egress-count")) {
+    setText("guard-egress-count", apps.length
+      ? (egQuery
+        ? "Showing " + numberFormat.format(filteredApps.length) + " of " + numberFormat.format(apps.length) + " apps"
+        : plural(apps.length, "active app"))
+      : "");
+  }
+  element("guard-egress-table").hidden = !visibleApps.length;
+  element("guard-egress-empty").hidden = visibleApps.length > 0;
+  if (!visibleApps.length && apps.length > 0) {
+    setText("guard-egress-empty", "No outbound apps match “" + state.egressSearch.trim() + "”.");
+  } else if (!apps.length) {
+    setText("guard-egress-empty", socketsComplete ? "No active internet or LAN outbound apps detected right now." : "Outbound app data is incomplete.");
+  }
+  if (element("guard-egress-more")) {
+    const hiddenCount = filteredApps.length - visibleApps.length;
+    element("guard-egress-more").hidden = hiddenCount <= 0;
+    if (hiddenCount > 0) {
+      setText("guard-egress-more", "Show all " + numberFormat.format(filteredApps.length) + " apps (+" + numberFormat.format(hiddenCount) + " more)");
+    }
+  }
+  replaceWhenChanged("guard-egress-tbody", [visibleApps], () => {
+    element("guard-egress-tbody").replaceChildren(...visibleApps.map((app) => {
       const tr = make("tr");
       const dests = (app.sample_destinations || []).slice(0, 3).join(", ") || "—";
       const riskTone = app.risk === "high" ? "high" : app.risk === "medium" ? "medium" : "pass";
       const riskLabel = app.risk === "high" ? "Suspicious" : app.risk === "medium" ? "Review" : "Normal";
+      const tdName = make("td", "", app.process);
+      tdName.title = app.process;
       const tdBadge = make("td");
       tdBadge.append(statusBadge(riskLabel, riskTone));
       tr.append(
-        make("td", "", app.process),
+        tdName,
         make("td", "", numberFormat.format(app.public_count || 0)),
         make("td", "", numberFormat.format(app.lan_count || 0)),
         make("td", "", dests),
@@ -4338,36 +4594,46 @@ function renderGuard() {
       );
       return tr;
     }));
-  }
+  });
 
   // 4. Config watermarks
   const wm = result.watermarks || {};
   const wmBadge = element("guard-watermarks-badge");
   wmBadge.dataset.tone = verdictTone(wm.verdict);
   wmBadge.textContent = wm.verdict === "green" ? "Clean" : wm.verdict === "red" ? "Alert" : "Review";
-  const wmRows = (wm.findings || []).map((f) => guardRow(
-    f.title,
-    capitalized(f.severity || "medium"),
-    f.severity || "medium",
-    f.source + (f.line ? " (line " + f.line + ")" : "") + " — " + (f.detail || "")
-  ));
-  element("guard-config-wm-list").replaceChildren(
-    ...(wmRows.length ? wmRows : [guardRow("Core shell, SSH & AI configs are free of hidden watermarks", "Clean", "pass", "Scanned " + numberFormat.format(wm.files_scanned || 0) + " config file(s) for zero-width chars, Unicode tags, BiDi overrides, and hidden xattrs.")])
-  );
+  replaceWhenChanged("guard-config-wm-list", [wm.files_scanned, wm.findings], () => {
+    const wmRows = (wm.findings || []).map((f) => guardRow(
+      f.title,
+      capitalized(f.severity || "medium"),
+      f.severity || "medium",
+      f.source + (f.line ? " (line " + f.line + ")" : "") + " — " + (f.detail || "")
+    ));
+    element("guard-config-wm-list").replaceChildren(
+      ...(wmRows.length ? wmRows : [guardRow("Core shell, SSH & AI configs are free of hidden watermarks", "Clean", "pass", "Scanned " + numberFormat.format(wm.files_scanned || 0) + " config file(s) for zero-width chars, Unicode tags, BiDi overrides, and hidden xattrs.")])
+    );
+  });
   renderWatermarkInspector();
 }
 
-async function refreshGuard() {
+async function refreshGuard(force = true) {
   if (!state.connected) return;
+  const now = Date.now();
+  if (!force && state.guard?.result && (now - state.guardRefreshed) < 8000) return;
   if (!guardRequest) {
     guardRequest = request("/api/guard")
       .then((data) => {
+        state.guardRefreshed = Date.now();
         state.guard = data;
         renderGuard();
         if (!data.result && !data.running && !state.pendingGuard) {
           runGuardSweep();
         }
-      }, () => {})
+      }, (error) => {
+        if (!state.guard?.result) {
+          state.guardNotice = { text: errorText(error, "Could not load Machine Guard status."), error: true };
+          renderGuard();
+        }
+      })
       .finally(() => { guardRequest = null; });
   }
   return guardRequest;
@@ -4381,8 +4647,10 @@ async function runGuardSweep() {
   renderGuard();
   try {
     const result = await request("/api/guard/run", {});
+    state.guardRefreshed = Date.now();
     state.guard = { running: false, error: null, result };
     state.guardNotice = { text: "Machine Guard sweep complete — " + (result.overall_headline || "done."), error: false };
+    showToast("Machine Guard sweep complete", result.overall_verdict === "green" ? "ok" : "warn");
     renderGuard();
     await refreshAfterAction();
   } catch (error) {
@@ -4399,8 +4667,9 @@ async function runWatermarkInspect(mode) {
   const body = {};
   if (mode === "text") {
     const textVal = element("wm-text-input").value;
-    if (!textVal) {
-      state.wmInspectNotice = { text: "Paste some text, code, or an AI prompt above to inspect.", error: true };
+    if (!textVal || !textVal.trim()) {
+      state.wmInspectResult = null;
+      state.wmInspectNotice = { text: "Paste non-empty text, code, or an AI prompt above to inspect.", error: true };
       renderWatermarkInspector();
       return;
     }
@@ -4408,6 +4677,7 @@ async function runWatermarkInspect(mode) {
   } else {
     const pathVal = element("wm-path-input").value.trim();
     if (!pathVal) {
+      state.wmInspectResult = null;
       state.wmInspectNotice = { text: "Enter a local file or folder path (for example ~/Downloads) to inspect.", error: true };
       renderWatermarkInspector();
       return;
@@ -4415,25 +4685,28 @@ async function runWatermarkInspect(mode) {
     body.path = pathVal;
   }
   state.pendingWmInspect = true;
+  state.pendingWmMode = mode;
   state.wmInspectNotice = null;
   renderControls();
   try {
     const res = await request("/api/watermarks/inspect", body);
     state.wmInspectResult = res;
     if (res.clean) {
-      state.wmInspectNotice = { text: "All clear — zero hidden watermarks or covert payloads detected.", error: false };
+      state.wmInspectNotice = { text: "All clear — zero hidden watermarks or covert payloads detected.", error: false, tone: "ok" };
     } else {
       state.wmInspectNotice = {
-        text: "Found " + plural(res.finding_count, "hidden watermark or stealth issue")
+        text: "Warning: Found " + plural(res.finding_count, "hidden watermark or stealth issue")
           + (res.removed_invisible_chars ? " (" + res.removed_invisible_chars + " invisible char(s) ready to strip)." : "."),
         error: false,
+        tone: "warn",
       };
     }
   } catch (error) {
     state.wmInspectResult = null;
-    state.wmInspectNotice = { text: errorText(error, "Could not inspect that input."), error: true };
+    state.wmInspectNotice = { text: errorText(error, "Could not inspect that input."), error: true, tone: "error" };
   } finally {
     state.pendingWmInspect = false;
+    state.pendingWmMode = null;
     renderControls();
     renderWatermarkInspector();
   }
@@ -4444,10 +4717,11 @@ async function copyCleanedWatermarkText() {
   if (typeof cleaned !== "string") return;
   try {
     await navigator.clipboard.writeText(cleaned);
-    state.wmInspectNotice = { text: "Copied cleaned text with all invisible watermarks stripped to your clipboard.", error: false };
+    state.wmInspectNotice = { text: "Copied cleaned text with all invisible watermarks stripped to your clipboard.", error: false, tone: "ok" };
+    showToast("Copied watermark-free text to clipboard", "ok");
   } catch {
     element("wm-text-input").value = cleaned;
-    state.wmInspectNotice = { text: "Replaced the text box with the cleaned watermark-free version so you can copy it.", error: false };
+    state.wmInspectNotice = { text: "Replaced the text box with the cleaned watermark-free version so you can copy it.", error: false, tone: "ok" };
   }
   renderWatermarkInspector();
 }
@@ -4485,6 +4759,167 @@ if (element("wm-inspect-path-btn")) {
 if (element("wm-copy-clean-btn")) {
   element("wm-copy-clean-btn").addEventListener("click", copyCleanedWatermarkText);
 }
+if (element("wm-try-sample-btn")) {
+  element("wm-try-sample-btn").addEventListener("click", () => {
+    const tagMsg = Array.from("SECRET-WATERMARK-2026", (c) => String.fromCodePoint(0xE0000 + c.codePointAt(0))).join("");
+    const sample = "Normal looking note\u200b\u200c\u200d with hidden \u202eTrojan override and invisible tag" + tagMsg + ".";
+    const box = element("wm-text-input");
+    box.value = sample;
+    box.dispatchEvent(new Event("input"));
+    runWatermarkInspect("text");
+  });
+}
+if (element("wm-clear-btn")) {
+  element("wm-clear-btn").addEventListener("click", () => {
+    element("wm-text-input").value = "";
+    element("wm-path-input").value = "";
+    state.wmInspectResult = null;
+    state.wmInspectNotice = null;
+    element("wm-text-input").dispatchEvent(new Event("input"));
+    renderWatermarkInspector();
+  });
+}
+if (element("wm-text-input")) {
+  const updateWmMeta = () => {
+    const len = element("wm-text-input").value.length;
+    if (element("wm-char-count")) setText("wm-char-count", numberFormat.format(len) + " chars");
+    if (element("wm-clear-btn")) element("wm-clear-btn").hidden = len === 0 && !state.wmInspectResult;
+  };
+  element("wm-text-input").addEventListener("input", updateWmMeta);
+  element("wm-text-input").addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      runWatermarkInspect("text");
+    }
+  });
+}
+if (element("wm-path-input")) {
+  element("wm-path-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      runWatermarkInspect("path");
+    }
+  });
+}
+if (element("supply-chain-path")) {
+  element("supply-chain-path").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      runSupplyChainScan();
+    }
+  });
+}
+if (element("guard-egress-search")) {
+  element("guard-egress-search").addEventListener("input", (event) => {
+    state.egressSearch = event.target.value || "";
+    renderGuard();
+  });
+}
+if (element("guard-egress-more")) {
+  element("guard-egress-more").addEventListener("click", () => {
+    state.egressShowAll = true;
+    renderGuard();
+  });
+}
+if (element("check-reset-filters")) {
+  element("check-reset-filters").addEventListener("click", () => {
+    state.checkSearch = "";
+    state.checkCategory = "all";
+    element("check-search").value = "";
+    element("check-category").value = "all";
+    element("check-filter").value = "all";
+    if (state.data) showScan(state.data.scan);
+  });
+}
+if (element("check-toggle-expand")) {
+  element("check-toggle-expand").addEventListener("click", () => {
+    state.checkExpandedAll = !state.checkExpandedAll;
+    setText("check-toggle-expand", state.checkExpandedAll ? "Collapse all" : "Expand all");
+    for (const det of element("full-checklist").querySelectorAll("details.finding")) {
+      det.open = state.checkExpandedAll;
+    }
+  });
+}
+if (element("events-search")) {
+  element("events-search").addEventListener("input", (event) => {
+    state.eventSearch = event.target.value || "";
+    if (state.data) showMonitoring(state.data.monitoring, state.data.scan);
+  });
+}
+for (const pill of document.querySelectorAll("[data-event-filter]")) {
+  pill.addEventListener("click", () => {
+    state.eventFilter = pill.dataset.eventFilter || "all";
+    for (const p of document.querySelectorAll("[data-event-filter]")) {
+      p.setAttribute("aria-pressed", String(p === pill));
+    }
+    if (state.data) showMonitoring(state.data.monitoring, state.data.scan);
+  });
+}
+for (const item of document.querySelectorAll("[data-severity-jump]")) {
+  const jump = () => {
+    const mode = item.dataset.severityJump;
+    element("check-filter").value = mode === "secured" ? "secured" : "attention";
+    state.checkSearch = "";
+    state.checkCategory = "all";
+    if (element("check-search")) element("check-search").value = "";
+    if (element("check-category")) element("check-category").value = "all";
+    window.location.hash = "#checklist";
+    if (state.data) showScan(state.data.scan);
+  };
+  item.addEventListener("click", jump);
+  item.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      jump();
+    }
+  });
+}
+if (element("copy-report-summary")) {
+  element("copy-report-summary").addEventListener("click", () => {
+    const d = state.data;
+    if (!d?.scan?.updated_at) return;
+    const p = d.posture || {};
+    const host = d.host?.name || "This device";
+    const lines = [
+      "Wardr Security Summary — " + host + " (" + (d.host?.os || "Local") + ")",
+      "Status: " + (p.label || "Unknown") + " — " + (p.headline || ""),
+      "Coverage: " + (p.coverage_pct ?? 0) + "% (" + (p.addressed ?? p.secured ?? 0) + "/" + (p.securable ?? 0) + " securable checks)",
+      "Open findings: " + (p.failed ?? 0) + " · Active threats: " + (d.threats?.count ?? 0),
+    ];
+    copyToClipboard(lines.join("\n"), "Copied plain-English security summary");
+  });
+}
+// Backdrop click-to-close on non-blocking modals
+for (const dialog of document.querySelectorAll("dialog.dialog")) {
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    if (dialog.id === "auth-gate-dialog" && state.data?.account?.auth_required) return;
+    if (dialog.id === "fix-dialog" && state.pendingFix) return;
+    if (dialog.id === "green-checklist-dialog" && state.pendingGreenApply) return;
+    if (dialog.id === "whats-new-dialog") {
+      dismissWhatsNew();
+      return;
+    }
+    if (dialog.id === "scan-dialog") {
+      state.draftScanProfile = state.selectedScanProfile;
+    }
+    dialog.close();
+  });
+}
+// Global `/` shortcut to jump to search on Checklist, Guard, or Events
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.querySelector("dialog[open]")) return;
+  const searchEl = state.view === "checklist" ? element("check-search")
+    : state.view === "guard" ? element("guard-egress-search")
+    : state.view === "events" ? element("events-search")
+    : null;
+  if (searchEl) {
+    event.preventDefault();
+    searchEl.focus();
+  }
+});
 element("cancel-fix").addEventListener("click", () => element("fix-dialog").close());
 element("confirm-fix").addEventListener("click", confirmFix);
 element("fix-dialog").addEventListener("close", () => { state.fixId = null; });
@@ -4498,6 +4933,11 @@ window.addEventListener("hashchange", () => {
     state.needsLaunch = !token && !pendingBootstrapNonce;
     refreshRequest = null;
     defenseRequest = null;
+    guardRequest = null;
+    state.guard = null;
+    state.guardRefreshed = 0;
+    state.wmInspectResult = null;
+    state.wmInspectNotice = null;
     updateRequest = null;
     state.update = null;
     state.updateError = null;
@@ -4517,7 +4957,15 @@ window.addEventListener("hashchange", () => {
     refreshDefense();
   } else if (state.view === "guard") {
     renderGuard();
-    refreshGuard();
+    refreshGuard(false);
+    if (state.pendingGuardScroll) {
+      const targetId = state.pendingGuardScroll;
+      state.pendingGuardScroll = null;
+      window.setTimeout(() => {
+        const node = element(targetId);
+        if (node) node.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 80);
+    }
   }
 });
 document.addEventListener("visibilitychange", () => {

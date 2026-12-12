@@ -547,6 +547,9 @@ def undo_fix(rollback_id: str, state_dir: Path) -> dict:
         return {"ok": False, "message": "Wardr refused rollback because the recorded check ID is not allowlisted."}
     targets = record.get("targets", [])
     restored = 0
+    # Two-phase validation: open and verify every target before calling os.fchmod on any,
+    # so a mismatch on target #2 never leaves target #1 half-rolled-back.
+    opened: list[tuple[int, int]] = []
     try:
         for item in targets:
             rel_dir = item["dir"]
@@ -558,8 +561,7 @@ def undo_fix(rollback_id: str, state_dir: Path) -> dict:
                 with _open_owned_dir(rel_dir) as (fd, info):
                     if (info.st_dev, info.st_ino) != (expected_dev, expected_ino) or not _acl_absent(fd):
                         raise PermissionError("Directory identity or ACL changed since remediation")
-                    os.fchmod(fd, old_mode)
-                    restored += 1
+                    opened.append((os.dup(fd), old_mode))
             elif item["kind"] == "file":
                 name = item["name"]
                 if not isinstance(name, str) or name not in spec["files"] or "/" in name or name in (".", ".."):
@@ -579,15 +581,24 @@ def undo_fix(rollback_id: str, state_dir: Path) -> dict:
                             or not _acl_absent(fd)
                         ):
                             raise PermissionError("File identity or ACL changed since remediation")
-                        os.fchmod(fd, old_mode)
-                        restored += 1
-                    finally:
+                        opened.append((fd, old_mode))
+                    except Exception:
                         os.close(fd)
+                        raise
+        for fd, old_mode in opened:
+            os.fchmod(fd, old_mode)
+            restored += 1
     except (OSError, KeyError, ValueError):
         return {
             "ok": False,
             "message": "Wardr refused rollback because a target file or directory changed since the fix ran.",
         }
+    finally:
+        for fd, _ in opened:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     record["restored_at"] = _utc_now()
     history[match_idx] = record

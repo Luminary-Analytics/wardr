@@ -278,9 +278,9 @@ def _validate_cloud_endpoint(url: str) -> tuple[str, int, str]:
     except ValueError as exc:
         if "public internet host" in str(exc):
             raise
-    # Reject shorthand/numeric IP literals like 127.1 or 2130706433
-    if all(part.isdigit() or part.startswith("0x") for part in host.split(".") if part):
-        raise ValueError("Cloud AI endpoint must use a valid public hostname or canonical IP.")
+        # Reject shorthand/numeric IP literals like 127.1 or 2130706433
+        if all(part.isdigit() or part.startswith("0x") for part in host.split(".") if part):
+            raise ValueError("Cloud AI endpoint must use a valid public hostname or canonical IP.")
     port = parsed.port or 443
     path = parsed.path or "/"
     if parsed.query:

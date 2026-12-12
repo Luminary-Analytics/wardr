@@ -11,15 +11,16 @@ import time
 from pathlib import Path
 
 from . import (
-    assessment, checks, egress, exposure, feedback_loop, feeds, fim, fleet, fleet_agent, guardian, hunting, intel,
-    inventory, local_ai, remediation, reporting, service, surface, threat_network, updater, watermarks,
+    account, ai_tiers, assessment, checks, egress, exposure, feedback_loop, feeds, fim, fleet, fleet_agent,
+    guardian, hunting, intel, inventory, local_ai, pentest, remediation, reporting, service, surface,
+    threat_network, updater, watermarks,
 )
 from .monitor import Monitor
 from .plan import build_plan, html_plan, prioritize_software, text_plan
 from .release import ReleaseError, verify_release
 from .report import html_report, json_report, report_data, text_report
 from .server import RESTART_DASHBOARD, serve
-from .state import WardrState, default_state_dir, host_info, prepare_state_dir, read_software, save_local_json
+from .state import BusyError, WardrState, default_state_dir, host_info, prepare_state_dir, read_software, save_device_scan, save_local_json
 from .update_session import installation_lock
 
 
@@ -35,6 +36,7 @@ def _integer(value: str, minimum: int, maximum: int) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="wardr", description="Local security posture and event monitoring.")
+    parser.add_argument("-V", "--version", action="version", version=f"wardr {updater.current_version()}")
     parser.add_argument("--state-dir", type=Path, default=None, help="Use a custom local directory for Wardr data.")
     commands = parser.add_subparsers(dest="command")
 
@@ -61,14 +63,22 @@ def _parser() -> argparse.ArgumentParser:
         help="Run a fast, plain-English 'Am I safe?' health check combining OS posture and Machine Guard.",
     )
     quick_cmd.add_argument("--format", choices=("text", "json"), default="text")
-    commands.add_parser("egress", help="Audit active outbound connections, apps talking out, hosts file, DNS, and proxies.")
+    egress_cmd = commands.add_parser("egress", help="Audit active outbound connections, apps talking out, hosts file, DNS, and proxies.")
+    egress_cmd.add_argument("--format", choices=("text", "json"), default="text")
     wm_cmd = commands.add_parser(
         "watermarks",
-        help="Scan a file or folder for hidden Unicode watermarks, BiDi attacks, tracking pixels, and polyglot payloads.",
+        help="Scan a file, folder, or text string for hidden Unicode watermarks, BiDi attacks, tracking pixels, and polyglot payloads.",
     )
-    wm_cmd.add_argument("target", type=Path, help="Local file or folder to inspect.")
+    wm_cmd.add_argument("target", type=Path, nargs="?", default=None, help="Local file or folder to inspect.")
+    wm_cmd.add_argument("--text", default=None, help="Inspect a literal text string instead of a file/folder.")
+    wm_cmd.add_argument("--format", choices=("text", "json"), default="text")
     wm_cmd.add_argument("--clean-out", type=Path, default=None,
                         help="Optional output path to save a watermark-stripped copy of a text file.")
+    pt_cmd = commands.add_parser(
+        "pentest",
+        help="Run the 8-probe strictly local, non-destructive Self-Pen-Test Lab against this device.",
+    )
+    pt_cmd.add_argument("--format", choices=("text", "json"), default="text")
     watch = commands.add_parser("watch", help="Monitor locally and emit each new event as one JSON line.")
     watch.add_argument("--interval", type=lambda value: _integer(value, 5, 3600), default=30,
                        help="Seconds between event polls. Default 30.")
@@ -213,7 +223,7 @@ def _interrupt(_signum, _frame) -> None:
 
 def _collect_plan(directory: Path) -> dict:
     scan = checks.scan()
-    save_local_json(directory / "latest-scan.json", scan)
+    save_device_scan(directory, scan)
     local_exposure = exposure.collect_exposure()
     events = hunting.analyze(Monitor(state_dir=directory).poll(), feed_rules=feeds.load_feed_rules(directory))
     software = prioritize_software(
@@ -274,8 +284,11 @@ def _update_cli(check_only: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if sys.platform == "win32" and isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8")
+    if sys.platform == "win32":
+        if isinstance(sys.stdout, io.TextIOWrapper):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if isinstance(sys.stderr, io.TextIOWrapper):
+            sys.stderr.reconfigure(encoding="utf-8")
     parser = _parser()
     arguments = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(arguments)
@@ -287,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         prepare_state_dir(directory)
         if args.command == "scan":
             scan = checks.scan()
-            save_local_json(directory / "latest-scan.json", scan)
+            save_device_scan(directory, scan)
             render = {"text": text_report, "json": json_report, "html": html_report}[args.format]
             print(render(report_data(host_info(), scan)), end="")
         elif args.command == "guard":
@@ -298,9 +311,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(guardian.format_guard_text(report), end="")
         elif args.command == "quick":
-            scan_res = checks.scan()
             guard_res = guardian.run_machine_guard()
-            save_local_json(directory / "latest-scan.json", scan_res)
+            scan_res = checks.scan(include_guard=True, guard_report=guard_res)
+            save_device_scan(directory, scan_res)
             save_local_json(directory / "latest-guard.json", guard_res)
             rdata = report_data(host_info(), scan_res)
             if args.format == "json":
@@ -310,12 +323,30 @@ def main(argv: list[str] | None = None) -> int:
                 print()
                 print(guardian.format_guard_text(guard_res), end="")
         elif args.command == "egress":
-            print(json_report(egress.collect_egress()), end="")
+            eg_res = egress.collect_egress()
+            if args.format == "json":
+                print(json_report(eg_res), end="")
+            else:
+                print(egress.format_egress_text(eg_res), end="")
         elif args.command == "watermarks":
-            if args.clean_out is not None:
+            if args.text is not None:
+                wm_res = watermarks.inspect_text(args.text, source_label="CLI text")
+                print(json_report(wm_res) if args.format == "json" else watermarks.format_watermarks_text(wm_res), end="")
+            elif args.target is None:
+                raise ValueError("Provide a file/folder path or --text to inspect for hidden watermarks.")
+            elif args.clean_out is not None:
                 print(json_report(watermarks.clean_file_copy(args.target, args.clean_out)), end="")
             else:
-                print(json_report(watermarks.inspect_path(args.target)), end="")
+                wm_res = watermarks.inspect_path(args.target)
+                print(json_report(wm_res) if args.format == "json" else watermarks.format_watermarks_text(wm_res), end="")
+        elif args.command == "pentest":
+            pt_scan = checks.scan(include_guard=False)
+            pt_exp = exposure.collect_exposure()
+            pt_res = pentest.run_suite(scan=pt_scan, exposure_result=pt_exp, state_dir=directory)
+            if args.format == "json":
+                print(json_report(pt_res), end="")
+            else:
+                print(pentest.format_pentest_text(pt_res), end="")
         elif args.command == "watch":
             _watch(directory, args.interval)
         elif args.command == "advisories":
@@ -373,6 +404,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json_report(result), end="")
         elif args.command == "fim":
             result = fim.init_baseline(directory) if args.init else fim.check_integrity(directory)
+            if not args.init:
+                Monitor(state_dir=directory).record_integrity(result)
             print(json_report(result), end="")
         elif args.command == "surface":
             result = surface.audit_exposure(exposure.collect_exposure(), probe_local_tls=not args.no_tls_probe)
@@ -528,8 +561,10 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     except (
-        OSError, ValueError, assessment.AssessmentError, feedback_loop.FeedbackLoopError, feeds.FeedError,
-        fleet_agent.FleetAgentError, intel.AdvisoryError, local_ai.LocalAIError, ReleaseError,
+        OSError, ValueError, RuntimeError, subprocess.SubprocessError, BusyError,
+        account.AccountError, ai_tiers.AITierError, assessment.AssessmentError,
+        feedback_loop.FeedbackLoopError, feeds.FeedError, fleet_agent.FleetAgentError,
+        intel.AdvisoryError, local_ai.LocalAIError, ReleaseError,
         reporting.ReportingError, updater.UpdaterError,
     ) as exc:
         print(f"Wardr: {exc}", file=sys.stderr)

@@ -51,16 +51,19 @@ def _finding(check_id, title, category, severity, status, evidence, risk, remedi
     }
 
 
-def _run(*args, timeout=4):
+def _run(*args, timeout=4, accept_nonzero=False):
     env = os.environ.copy()
     if os.name == "posix":
         env["LC_ALL"] = "C"
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, env=env,
-                                timeout=timeout, check=False)
+                                timeout=timeout, check=False, **kwargs)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if result.returncode == 0:
+    if result.returncode == 0 or accept_nonzero:
         return result.stdout.decode("utf-8-sig", errors="replace")
     return None
 
@@ -358,9 +361,9 @@ def _macos_checks():
         ("Apple System Integrity Protection", "https://support.apple.com/en-us/102149"),
     )
 
-    def read_check(spec, args, yes, no, enabled, disabled):
+    def read_check(spec, args, yes, no, enabled, disabled, *, accept_nonzero=False):
         check_id, title, category, severity, risk, remediation, reference = spec
-        output = (_run(*args) or "").strip().lower()
+        output = (_run(*args, accept_nonzero=accept_nonzero) or "").strip().lower()
         status, evidence = "unknown", "The operating system did not return a recognized status."
         if yes(output):
             status, evidence = "pass", enabled
@@ -373,14 +376,19 @@ def _macos_checks():
         read_check(firewall, ("/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"),
                    lambda s: "state = 1" in s or "state = 2" in s, lambda s: "state = 0" in s,
                    "The macOS application firewall is enabled.", "The macOS application firewall is disabled."),
-        read_check(filevault, ("/usr/bin/fdesetup", "status"), lambda s: s == "filevault is on.",
-                   lambda s: s == "filevault is off.", "FileVault reports that protection is on.",
-                   "FileVault reports that protection is off."),
-        read_check(gatekeeper, ("/usr/sbin/spctl", "--status"), lambda s: s == "assessments enabled",
-                   lambda s: s == "assessments disabled", "Gatekeeper reports assessments enabled.",
-                   "Gatekeeper reports assessments disabled."),
-        read_check(sip, ("/usr/bin/csrutil", "status"), lambda s: s == "system integrity protection status: enabled.",
-                   lambda s: s == "system integrity protection status: disabled.",
+        read_check(filevault, ("/usr/bin/fdesetup", "status"),
+                   lambda s: s.startswith("filevault is on."),
+                   lambda s: s.startswith("filevault is off."),
+                   "FileVault reports that protection is on.",
+                   "FileVault reports that protection is off.", accept_nonzero=True),
+        read_check(gatekeeper, ("/usr/sbin/spctl", "--status"),
+                   lambda s: "assessments enabled" in s,
+                   lambda s: "assessments disabled" in s,
+                   "Gatekeeper reports assessments enabled.",
+                   "Gatekeeper reports assessments disabled.", accept_nonzero=True),
+        read_check(sip, ("/usr/bin/csrutil", "status"),
+                   lambda s: s.startswith("system integrity protection status: enabled."),
+                   lambda s: s.startswith("system integrity protection status: disabled."),
                    "System Integrity Protection is enabled.", "System Integrity Protection is disabled."),
         *_macos_patches(),
     ]
@@ -693,8 +701,9 @@ def _windows_checks(values):
 
 
 def _linux_firewall():
-    ufw = _run("/usr/sbin/ufw", "status")
-    if ufw and ufw.splitlines()[0].strip() == "Status: active":
+    ufw = _run("/usr/sbin/ufw", "status", accept_nonzero=True)
+    ufw_first = ufw.splitlines()[0].strip() if ufw and ufw.splitlines() else ""
+    if ufw_first == "Status: active":
         status, evidence = "pass", "UFW reports an active host firewall."
     elif (_run("/usr/bin/firewall-cmd", "--state") or "").strip() == "running":
         status, evidence = "pass", "firewalld reports an active firewall service."
@@ -705,6 +714,8 @@ def _linux_firewall():
         drop_applies = ("inet", "drop") in policies or {("ip", "drop"), ("ip6", "drop")} <= policies
         if drop_applies:
             status, evidence = "pass", "nftables reports an inbound default-drop chain for IPv4 and IPv6."
+        elif ufw_first == "Status: inactive":
+            status, evidence = "fail", "UFW reports that the host firewall is inactive."
         else:
             status, evidence = "unknown", "Wardr could not confirm an active inbound firewall policy. Local access may limit visibility."
     return _finding(

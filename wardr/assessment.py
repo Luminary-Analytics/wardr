@@ -594,6 +594,8 @@ def assess_documents(sbom: dict, advisories: dict | list, *, exploited_ids: Coll
         aliases = sorted({
             alias for alias in aliases_data if isinstance(alias, str) and _ID.fullmatch(alias)
         }) if isinstance(aliases_data, list) else []
+        # Retain useful aliases within the display cap when the catalog is refreshed.
+        aliases.sort(key=lambda alias: (alias.upper() not in known, not alias.upper().startswith("CVE-")))
         known_exploited = any(item.upper() in known for item in (identifier, *aliases))
         affected_rows = advisory.get("affected") or []
         if not isinstance(affected_rows, list):

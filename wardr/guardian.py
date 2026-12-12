@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -207,20 +208,38 @@ def _read_text_bounded(path: Path, limit: int = _MAX_FILE_BYTES) -> str | None:
         return None
 
 
+def _read_bytes_bounded(path: Path, limit: int = 128 * 1024) -> bytes | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            return handle.read(limit)
+    except OSError:
+        return None
+
+
 def _list_processes() -> tuple[list[dict], list[dict]]:
     """Return (processes, windows_run_entries) read-only and bounded."""
     system = platform.system()
     if system in ("Darwin", "Linux"):
-        out = _run_cmd("/bin/ps", "-axo", "pid=,ppid=,user=,comm=,args=", timeout=5)
+        # Query args last (4 columns) so macOS paths containing spaces in `comm`
+        # never corrupt column splitting or shift tokens into `args`.
+        out = _run_cmd("/bin/ps", "-axo", "pid=,ppid=,user=,args=", timeout=5)
         if out is None:
-            out = _run_cmd("/bin/ps", "-eo", "pid=,ppid=,user=,comm=,args=", timeout=5)
+            out = _run_cmd("/bin/ps", "-eo", "pid=,ppid=,user=,args=", timeout=5)
         if out is None:
-            out = _run_cmd("ps", "-axo", "pid=,ppid=,user=,comm=,args=", timeout=5)
+            out = _run_cmd("ps", "-axo", "pid=,ppid=,user=,args=", timeout=5)
         if not out:
             return [], []
         procs: list[dict] = []
         for line in out.splitlines()[:_MAX_PROCESSES]:
-            parts = line.strip().split(None, 4)
+            parts = line.strip().split(None, 3)
             if len(parts) < 4:
                 continue
             try:
@@ -229,8 +248,14 @@ def _list_processes() -> tuple[list[dict], list[dict]]:
             except ValueError:
                 continue
             user = _sanitize(parts[2], 64)
-            comm = _sanitize(parts[3], 128)
-            args = _sanitize(parts[4] if len(parts) > 4 else comm, 400)
+            args = _sanitize(parts[3], 400)
+            first_token = parts[3].split()[0] if parts[3].strip() else ""
+            if ".app/Contents/MacOS/" in parts[3]:
+                after_macos = parts[3].split(".app/Contents/MacOS/", 1)[1]
+                comm_raw = after_macos.split(" -", 1)[0].split(" --", 1)[0].strip()
+            else:
+                comm_raw = Path(first_token).name if first_token else ""
+            comm = _sanitize(comm_raw or first_token, 128)
             procs.append({"pid": pid, "ppid": ppid, "user": user, "comm": comm, "args": args})
         return procs, []
 
@@ -244,11 +269,29 @@ def _list_processes() -> tuple[list[dict], list[dict]]:
             parsed = json.loads(out)
         except ValueError:
             return [], []
-        procs = [p for p in (parsed.get("processes") or []) if isinstance(p, dict)]
-        runs = [r for r in (parsed.get("runs") or []) if isinstance(r, dict)]
+        raw_procs = parsed.get("processes")
+        if isinstance(raw_procs, dict):
+            raw_procs = [raw_procs]
+        raw_runs = parsed.get("runs")
+        if isinstance(raw_runs, dict):
+            raw_runs = [raw_runs]
+        procs = [p for p in (raw_procs or []) if isinstance(p, dict)]
+        runs = [r for r in (raw_runs or []) if isinstance(r, dict)]
         return procs[:_MAX_PROCESSES], runs[:200]
 
     return [], []
+
+
+def _remote_origin(host: str) -> bool:
+    if not host or host in ("localhost", "console") or re.fullmatch(r":\d+(?:\.\d+)?|seat\d+|tmux", host):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return not address.is_loopback
 
 
 def _parse_who_output(output: str) -> list[dict]:
@@ -272,23 +315,12 @@ def _parse_who_output(output: str) -> list[dict]:
         tty = _sanitize(parts[1], 64)
         started = _sanitize(" ".join(parts[2:5]), 64)
 
-        # Classify whether this session is genuinely remote vs local display/terminal.
-        is_remote = False
-        if remote_host:
-            # Local X11/Wayland/tmux display tags like ":0", ":0.0", "seat0", "tmux(1234).%0" are local.
-            if not (
-                remote_host.startswith(":")
-                or remote_host.startswith("tmux")
-                or remote_host.startswith("seat")
-                or remote_host in ("localhost", "127.0.0.1", "::1", "console")
-            ):
-                is_remote = True
         sessions.append({
             "user": user,
             "tty": tty,
             "started": started,
             "remote_host": remote_host,
-            "is_remote": is_remote,
+            "is_remote": _remote_origin(remote_host),
         })
     return sessions
 
@@ -314,17 +346,28 @@ def _parse_quser_output(output: str) -> list[dict]:
     return sessions
 
 
-def _collect_sessions() -> list[dict]:
+def _collect_sessions_with_status() -> tuple[list[dict], bool]:
     system = platform.system()
     if system in ("Darwin", "Linux"):
         out = _run_cmd("/usr/bin/who", timeout=4)
         if out is None:
             out = _run_cmd("who", timeout=4)
-        return _parse_who_output(out or "")
+        if out is None:
+            return [], False
+        sessions = _parse_who_output(out)
+        return sessions, len(sessions) == sum(bool(line.strip()) for line in out.splitlines())
     if system == "Windows":
         out = _run_cmd("quser", timeout=4)
-        return _parse_quser_output(out or "")
-    return []
+        if out is None:
+            return [], False
+        sessions = _parse_quser_output(out)
+        return sessions, bool(sessions) and len(sessions) == sum(bool(line.strip()) for line in out.splitlines()[1:])
+    return [], False
+
+
+def _collect_sessions() -> list[dict]:
+    sessions, _ = _collect_sessions_with_status()
+    return sessions
 
 
 def _audit_authorized_keys(home: Path) -> dict:
@@ -402,7 +445,11 @@ def audit_intruders(
     """Answer 'Is anyone on my machine messing around?' across sessions, remote apps, SSH keys, and root accounts."""
     resolved_home = Path(home) if home is not None else Path.home()
     proc_list = processes if processes is not None else _list_processes()[0]
-    sess_list = sessions if sessions is not None else _collect_sessions()
+    if sessions is not None:
+        sess_list = sessions
+        sessions_available = True
+    else:
+        sess_list, sessions_available = _collect_sessions_with_status()
 
     remote_sessions = [s for s in sess_list if s.get("is_remote")]
     distinct_users = sorted({s["user"] for s in sess_list if s.get("user")})
@@ -415,13 +462,22 @@ def audit_intruders(
     for proc in proc_list:
         if proc.get("pid") == my_pid:
             continue
-        comm = Path(str(proc.get("comm") or "")).name.lower()
-        args_low = str(proc.get("args") or "").lower()
-        # Match remote-control / screen-sharing / reverse-tunnel binaries by exact comm or executable basename
-        matched_spec = _REMOTE_ACCESS_PROCS.get(comm)
+        raw_comm = str(proc.get("comm") or "").replace("\\", "/")
+        comm = Path(raw_comm).name.lower()
+        if comm.endswith(".exe"):
+            comm = comm[:-4]
+        args_str = str(proc.get("args") or "")
+        args_low = args_str.lower()
+        first_arg = args_low.split()[0] if args_low.strip() else ""
+        first_arg_base = Path(first_arg.replace("\\", "/")).name
+        if first_arg_base.endswith(".exe"):
+            first_arg_base = first_arg_base[:-4]
+        matched_spec = _REMOTE_ACCESS_PROCS.get(comm) or _REMOTE_ACCESS_PROCS.get(first_arg_base)
+        if matched_spec is not None and comm not in _REMOTE_ACCESS_PROCS and first_arg_base in _REMOTE_ACCESS_PROCS:
+            comm = first_arg_base
         if matched_spec is None:
             for token, spec in _REMOTE_ACCESS_PROCS.items():
-                if len(token) >= 6 and (f"/{token}" in args_low or args_low.startswith(token + " ")):
+                if re.search(rf"(?:^|[\\/]){re.escape(token)}(?:\.exe)?(?:\s|$)", first_arg):
                     matched_spec = spec
                     comm = token
                     break
@@ -450,7 +506,7 @@ def audit_intruders(
     high_remote_tools = [t for t in remote_tools if t["severity"] in ("critical", "high")]
     if remote_sessions or extra_uid0 or ssh_keys["forced_command_keys"] or high_remote_tools:
         verdict = "red"
-    elif remote_tools or ssh_keys["weak_keys"] or len(distinct_users) > 1:
+    elif not sessions_available or remote_tools or ssh_keys["weak_keys"] or len(distinct_users) > 1:
         verdict = "amber"
     else:
         verdict = "green"
@@ -458,6 +514,7 @@ def audit_intruders(
     return {
         "checked_at": _utc_now(),
         "verdict": verdict,
+        "sessions_available": sessions_available,
         "sessions": sess_list[:40],
         "remote_sessions": remote_sessions[:20],
         "distinct_users": distinct_users,
@@ -567,8 +624,10 @@ def _audit_macos_launch_plists(home: Path) -> tuple[int, list[dict]]:
             if not _safe_is_regular(path):
                 continue
             inspected += 1
+            raw = _read_bytes_bounded(path, limit=128 * 1024)
+            if not raw:
+                continue
             try:
-                raw = path.read_bytes()[:128 * 1024]
                 doc = plistlib.loads(raw)
             except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
                 continue
@@ -595,7 +654,9 @@ def _audit_macos_launch_plists(home: Path) -> tuple[int, list[dict]]:
                 continue
             hits = _scan_text_for_script_patterns(joined, source, "LaunchAgent / Daemon")
             if hits:
-                findings.append(hits[0])
+                hit = dict(hits[0])
+                hit["line"] = None
+                findings.append(hit)
     return inspected, findings
 
 
@@ -652,7 +713,7 @@ def _audit_git_hooks(home: Path) -> tuple[int, list[dict]]:
         if not _safe_is_dir(root):
             continue
         try:
-            for entry in sorted(root.iterdir())[:30]:
+            for entry in sorted(root.iterdir())[:200]:
                 git_hooks = entry / ".git" / "hooks"
                 if _safe_is_dir(git_hooks) and entry not in seen_repos:
                     seen_repos.add(entry)
@@ -871,12 +932,21 @@ def run_machine_guard(*, home: Path | None = None, include_git_hooks: bool = Tru
             if i_sum["high_risk_tool_count"]
             else "Suspicious SSH backdoor or root account found"
         )
+    elif not intruders["sessions_available"]:
+        i_head = "Login session coverage is limited"
     elif intruders["verdict"] == "amber":
         i_head = f"{i_sum['remote_tool_count']} remote sharing tool(s) active" if i_sum["remote_tool_count"] else "Multiple accounts or weak SSH key"
     else:
-        i_head = "Only you are signed in · 0 remote tools"
+        i_head = "No remote sessions or tools detected"
+    local_sessions = max(0, i_sum["total_sessions"] - i_sum["remote_session_count"])
+    if not intruders["sessions_available"]:
+        sess_label = "Login sessions unavailable"
+    elif i_sum["remote_session_count"]:
+        sess_label = f"{local_sessions} local · {i_sum['remote_session_count']} remote session(s)"
+    else:
+        sess_label = f"{local_sessions} local session(s)"
     i_detail = (
-        f"{i_sum['total_sessions']} local session(s) · {i_sum['remote_tool_count']} remote tool(s) · "
+        f"{sess_label} · {i_sum['remote_tool_count']} remote tool(s) · "
         f"{i_sum['authorized_key_count']} authorized SSH key(s)"
     )
 
@@ -899,11 +969,22 @@ def run_machine_guard(*, home: Path | None = None, include_git_hooks: bool = Tru
     e_issues = e_sum["suspicious_count"] + e_sum["hosts_hijacks"] + (1 if e_sum["proxy_active"] else 0)
     if eg["verdict"] == "red":
         e_head = f"{e_sum['high_risk_count']} suspicious outbound signal(s)" if e_sum["high_risk_count"] else "Hosts file security redirect detected"
+    elif not egress.socket_coverage_complete(eg["coverage"]):
+        e_head = "Outbound socket coverage is limited"
+    elif not eg["hosts"]["readable"]:
+        e_head = "System hosts file unavailable"
     elif eg["verdict"] == "amber":
         e_head = "Active proxy or outbound warning to review"
     else:
         e_head = f"{e_sum['active_apps_count']} app(s) online · 0 suspicious"
-    e_detail = f"{e_sum['public_connections']} internet socket(s) · hosts file clean · {'proxy active' if e_sum['proxy_active'] else 'no proxy interception'}"
+    hosts_note = (
+        f"{e_sum['hosts_hijacks']} hosts hijack(s)"
+        if e_sum["hosts_hijacks"]
+        else "hosts file clean"
+        if eg.get("hosts", {}).get("readable", True)
+        else "hosts file unreadable"
+    )
+    e_detail = f"{e_sum['public_connections']} internet socket(s) · {hosts_note} · {'proxy active' if e_sum['proxy_active'] else 'no proxy interception'}"
 
     pillars = [
         _pillar_card(
@@ -933,7 +1014,7 @@ def run_machine_guard(*, home: Path | None = None, include_git_hooks: bool = Tru
     elif "amber" in verdicts:
         overall = "amber"
         overall_headline = "Machine Guard found item(s) worth a quick review"
-        overall_summary = "No urgent intrusion detected, but a remote tool, proxy, or minor stealth warning is active."
+        overall_summary = "Review the highlighted checks for unusual activity or gaps in coverage."
     else:
         overall = "green"
         overall_headline = "Your machine looks clean, private, and quiet"
@@ -987,6 +1068,9 @@ def guardian_checks(
             parts.append(f"unexpected UID 0 root-equivalent account(s): {', '.join(extra_uid0)}")
         s_status, s_sev = "fail", "high"
         s_ev = "Detected " + " and ".join(parts) + "."
+    elif not intruders.get("sessions_available", True):
+        s_status, s_sev = "unknown", "high"
+        s_ev = "Could not query active OS login sessions on this device (0 extra UID-0 accounts detected)."
     else:
         s_status, s_sev = "pass", "high"
         s_ev = f"Only local session(s) are active ({intruders['summary']['total_sessions']} session(s), 0 remote logins, 0 extra UID-0 accounts)."

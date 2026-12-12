@@ -306,6 +306,36 @@ def _matches_feed_predicate(event: _Event, predicate: dict) -> bool:
     return True
 
 
+def _protection_alerts(events: list[_Event]) -> Iterator[dict]:
+    for event in events:
+        if event.source == "File activity" and event.title in ("Possible ransomware activity", "Rapid file rewrites"):
+            urgent = event.title == "Possible ransomware activity"
+            yield _alert(
+                "ransomware-early-warning" if urgent else "file-rewrite-burst",
+                event.title, "high" if urgent else "medium", "medium" if urgent else "low",
+                f"{event.detail} Bulk edits or sync jobs can also cause this pattern.",
+                [event],
+                [
+                    "Check recent file changes and confirm whether a backup, sync or bulk edit was scheduled.",
+                    "If encryption is suspected, isolate the affected device from the network and alert your incident responder.",
+                    "Preserve logs and existing backups. Verify a clean recovery point before restoring files.",
+                ],
+            )
+        elif event.source == "Security controls" and event.title in (
+            "Security control weakened", "Security configuration changed", "Integrity baseline unavailable",
+        ):
+            yield _alert(
+                "security-control-regression" if event.title == "Security control weakened" else "security-config-drift",
+                event.title, "high", "high", f"{event.detail} Wardr cannot establish who authorized this change.",
+                [event],
+                [
+                    "Compare the change with approved maintenance and security policy.",
+                    "If unexpected, preserve audit logs and escalate to the device administrator.",
+                    "Restore the approved setting and rescan. Review configuration differences before replacing a baseline.",
+                ],
+            )
+
+
 def _guardian_alerts(events: list[_Event]) -> Iterator[dict]:
     for event in events:
         if event.signal == ("Outbound Egress Guard", "Suspicious outbound connection"):
@@ -317,21 +347,21 @@ def _guardian_alerts(events: list[_Event]) -> Iterator[dict]:
                 f"{event.detail} Confirm whether you recognize the process and destination.",
                 [event],
                 [
-                    "Open Machine Guard → Outbound Traffic to inspect the process, PID, and remote IP:port.",
-                    "If you did not launch this process, terminate it immediately and run a Heavy Scan.",
+                    "Run Machine Guard again and check Outbound Traffic for the process and destination.",
+                    "Compare the last observation with approved jobs and services. Escalate unexplained activity for review.",
                 ],
             )
         elif event.signal == ("Intruder Guard", "Remote login session detected"):
             yield _alert(
                 "remote-intruder-session",
-                "Active remote login session detected",
+                "Remote login session observed",
                 "high",
                 "high",
-                f"{event.detail} Verify that this remote sign-in belongs to you.",
+                f"{event.detail} Verify that this sign-in was authorized.",
                 [event],
                 [
-                    "Open Machine Guard → Intruder Guard to inspect the remote user and origin IP.",
-                    "If unexpected, disconnect the session, disable Remote Login / Screen Sharing, and rotate credentials.",
+                    "Run Machine Guard again and check Intruder Guard to see whether the session is still active.",
+                    "Compare the time and account with approved access. Preserve the login records and escalate unfamiliar activity.",
                 ],
             )
 
@@ -383,16 +413,22 @@ def _feed_rule_alerts(events: list[_Event], feed_rules: list[dict] | None) -> It
         matched = [event for event in events if _matches_feed_predicate(event, match)]
         if not matched:
             continue
+        rule_id = rule.get("id")
+        title = rule.get("title")
+        severity = rule.get("severity")
+        summary = rule.get("summary")
+        if not all(isinstance(v, str) and v for v in (rule_id, title, severity, summary)):
+            continue
         kind = match.get("kind")
         mitigation = rule.get("mitigation_id")
         if kind == "event":
             for event in matched[:10]:
                 yield _alert(
-                    f"feed/{rule['id']}",
-                    rule["title"],
-                    rule["severity"],
+                    f"feed/{rule_id}",
+                    title,
+                    severity,
                     rule.get("confidence", "medium"),
-                    rule["summary"],
+                    summary,
                     [event],
                     list(rule.get("actions", ())),
                     mitigation_id=mitigation,
@@ -402,11 +438,11 @@ def _feed_rule_alerts(events: list[_Event], feed_rules: list[dict] | None) -> It
             window = timedelta(seconds=match.get("window_seconds", 300))
             for group, _count in _repeated_events(matched, minimum, window, lambda event: event.id):
                 yield _alert(
-                    f"feed/{rule['id']}",
-                    rule["title"],
-                    rule["severity"],
+                    f"feed/{rule_id}",
+                    title,
+                    severity,
                     rule.get("confidence", "medium"),
-                    rule["summary"],
+                    summary,
                     group,
                     list(rule.get("actions", ())),
                     mitigation_id=mitigation,
@@ -428,6 +464,7 @@ def analyze(status: dict, *, now: datetime | None = None, feed_rules: list[dict]
         *_authentication_alerts(events),
         *_exposure_alerts(events),
         *_windows_alerts(events),
+        *_protection_alerts(events),
         *_guardian_alerts(events),
         *_baseline_drift_alerts(events),
         *_feed_rule_alerts(events, feed_rules),

@@ -166,6 +166,14 @@ def save_local_json(path: Path, payload: dict) -> None:
         staging.unlink(missing_ok=True)
 
 
+def save_device_scan(directory: Path, scan: dict, monitor: Monitor | None = None) -> None:
+    """Keep server, CLI and desktop control comparisons on the same local history."""
+    path = directory / "latest-scan.json"
+    watch = monitor or Monitor(state_dir=directory)
+    watch.record_control_changes(read_scan(path, scan.get("host")), scan)
+    save_local_json(path, scan)
+
+
 def read_software(path: Path) -> dict | None:
     snapshot = read_local_json(path, 8 * 1024 * 1024)
     if not snapshot or not all(
@@ -633,6 +641,38 @@ class WardrState:
                 "result": self._guard,
             }
 
+    def _merge_guard_checks_into_scan(self, guard_checks: list[dict], *, append_missing: bool = False) -> None:
+        if not guard_checks:
+            return
+        by_id = {c["id"]: c for c in guard_checks if isinstance(c, dict) and c.get("id")}
+        snapshot_to_save = None
+        with self._lock:
+            if isinstance(self._scan, dict) and isinstance(self._scan.get("checks"), list):
+                updated = []
+                seen: set[str] = set()
+                changed = False
+                for item in self._scan["checks"]:
+                    cid = item.get("id") if isinstance(item, dict) else None
+                    if cid in by_id:
+                        updated.append(by_id[cid])
+                        seen.add(cid)
+                        changed = True
+                    else:
+                        updated.append(item)
+                if append_missing:
+                    for cid, chk in by_id.items():
+                        if cid not in seen:
+                            updated.append(chk)
+                            changed = True
+                if changed:
+                    self._scan = {**self._scan, "checks": updated}
+                    snapshot_to_save = self._scan
+        if snapshot_to_save is not None:
+            try:
+                save_local_json(self.scan_path, snapshot_to_save)
+            except OSError:
+                pass
+
     def run_guard(self, *, include_git_hooks: bool = True) -> dict:
         with self._lock:
             if self._guard_running:
@@ -643,6 +683,7 @@ class WardrState:
             result = guardian.run_machine_guard(include_git_hooks=include_git_hooks)
             with self._lock:
                 self._guard = result
+            self._merge_guard_checks_into_scan(result.get("checks") or [])
             try:
                 save_local_json(self.guard_path, result)
             except OSError:
@@ -658,17 +699,18 @@ class WardrState:
 
     def inspect_watermarks(self, *, text: str | None = None, path: str | None = None) -> dict:
         if text is not None:
-            if not isinstance(text, str) or not text:
-                raise ValueError("Paste text or enter a local file/folder path to inspect.")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Paste non-empty text or enter a local file/folder path to inspect.")
             if len(text) > 256 * 1024:
                 raise ValueError("Pasted text exceeds the 256 KiB inspection limit.")
             return {"mode": "text", **watermarks.inspect_text(text, source_label="Pasted text")}
         if path is not None and path.strip():
-            candidate = Path(path.strip()).expanduser()
+            raw_path = path.strip()
+            candidate = Path(raw_path).expanduser()
             try:
                 resolved = candidate.resolve(strict=True)
             except OSError as exc:
-                raise ValueError("Choose an existing local file or folder to inspect.") from exc
+                raise ValueError(f"Path not found: {raw_path}. Choose an existing local file or folder to inspect.") from exc
             return {"mode": "path", **watermarks.inspect_path(resolved)}
         raise ValueError("Paste text or provide a local file/folder path to inspect for hidden watermarks.")
 
@@ -1290,13 +1332,12 @@ class WardrState:
                 self._scan_progress = 4
         try:
             self._update_scan_step("posture", "running", "Inspecting OS firewall, disk encryption & hardening…")
-            scan_started = datetime.now(timezone.utc)
+            # Medium/Heavy run a dedicated Machine Guard step right after, so avoid scanning guardian twice.
+            real_scan = checks.scan is _REAL_CHECKS_SCAN
             with self._lock:
                 cached_guard = self._guard
-            if (
-                profile == "light" and checks.scan is _REAL_CHECKS_SCAN
-                and isinstance(cached_guard, dict) and isinstance(cached_guard.get("checks"), list)
-            ):
+            scan_started = datetime.now(timezone.utc)
+            if profile == "light" and isinstance(cached_guard, dict) and isinstance(cached_guard.get("checks"), list):
                 cached_guard = {
                     **cached_guard,
                     "checks": [
@@ -1304,7 +1345,11 @@ class WardrState:
                         for check in cached_guard["checks"] if isinstance(check, dict)
                     ],
                 }
-                snapshot = checks.scan(include_guard=True, guard_report=cached_guard)
+            if real_scan:
+                snapshot = checks.scan(
+                    include_guard=(profile == "light" and cached_guard is not None),
+                    guard_report=cached_guard if profile == "light" else None,
+                )
             else:
                 snapshot = checks.scan()
             all_checks = snapshot.get("checks", [])
@@ -1316,6 +1361,7 @@ class WardrState:
                     for check in all_checks
                 )
             booted_at = checks.system_booted_at() if passing_queued_update else None
+            self.monitor.record_control_changes(self._scan, snapshot)
             with self._lock:
                 self._scan = snapshot
                 try:
@@ -1359,6 +1405,8 @@ class WardrState:
                     guard_res = guardian.run_machine_guard(include_git_hooks=(profile == "heavy"))
                     with self._lock:
                         self._guard = guard_res
+                    self._merge_guard_checks_into_scan(guard_res.get("checks") or [], append_missing=real_scan)
+                    modules["posture_checks"] = len((self._scan or {}).get("checks") or [])
                     try:
                         save_local_json(self.guard_path, guard_res)
                     except OSError:
@@ -1390,11 +1438,14 @@ class WardrState:
                 self._update_scan_step("fim", "running", "Hashing critical security configs (SHA-256)…")
                 try:
                     fim_res = fim.check_integrity(self.directory, auto_init=True)
+                    self.monitor.record_integrity(fim_res)
                     modules["fim_status"] = fim_res.get("status")
                     modules["fim_tracked"] = fim_res.get("tracked_count", 0)
                     changes = len(fim_res.get("changes", []))
                     modules["fim_changes"] = changes
-                    if fim_res.get("status") == "fail":
+                    if fim_res.get("status") == "unavailable":
+                        self._update_scan_step("fim", "warn", fim_res["note"])
+                    elif fim_res.get("status") == "fail":
                         self._update_scan_step("fim", "warn", f"Detected {changes} config integrity change(s)")
                     else:
                         self._update_scan_step("fim", "done", f"Verified {modules['fim_tracked']} security config file(s)")

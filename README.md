@@ -240,6 +240,52 @@ offers a manual refresh when online or an opt-in six-hour schedule via
 `wardr serve --auto-advisories`. Wardr sends no local inventory or event data in
 that request. [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
 
+## Early warnings and patch priorities
+
+Open **Events** for source coverage and **Defense → Plan** for investigation
+steps. Wardr reports suspicious activity for review. It does not automatically
+disconnect a server, stop processes or change files in watched folders.
+
+- **Possible ransomware**. While a monitor runs, Wardr looks for bursts of
+  rewrites and renames in the current account's Documents and Desktop folders.
+  Counts and folder numbers appear in alerts. Folder 1 is Documents and
+  folder 2 is Desktop unless you set a custom list. Check authorized bulk
+  jobs before concluding an alert is an incident.
+- **Changed security controls**. Device scans flag a newly failing firewall,
+  disk encryption, remote access or other tracked policy after a verified
+  pass. Medium and heavy scans also check selected SSH and hosts files
+  against a saved baseline. Compare alerts with approved changes. After
+  verifying the configuration independently, use `wardr fim --init` to
+  accept a new file baseline.
+- **Known exploitation**. Refresh CISA and assess software against OSV
+  advisories. Wardr ranks matching versions with known ransomware campaign
+  use first among software fixes, followed by other known exploited matches.
+  Refreshes reprioritize retained findings. Reassess if results were truncated
+  or software has changed.
+
+### Choose folders on a server
+
+Set `WARDR_WATCH_DIRS` in the service environment before starting Wardr.
+It replaces both defaults. Supply up to eight absolute local directories,
+separated by a colon on macOS and Linux or a semicolon on Windows. Alert
+folder numbers follow this order. For example, on Linux run
+
+```sh
+WARDR_WATCH_DIRS=/srv/documents:/srv/projects wardr watch
+```
+
+In Windows PowerShell run
+
+```powershell
+$env:WARDR_WATCH_DIRS = 'D:\Documents;D:\Projects'
+wardr watch
+```
+
+Use readable local folders and leave monitoring running. The first sample
+sets a reference. Each sample inspects up to 2,048 entries per folder,
+including two subdirectory levels. Choose smaller roots if Events shows
+limited coverage. A one-time scan cannot establish a burst of activity.
+
 ## Coverage
 
 | Platform | Checks | Event sources |

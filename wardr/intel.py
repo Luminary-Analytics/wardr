@@ -91,6 +91,7 @@ def _decode_catalog(body):
         "count": len(advisories),
         "advisories": advisories[:_RECENT_ADVISORIES],
         "exploited_ids": sorted(seen),
+        "ransomware_ids": sorted(row["id"] for row in advisories if row["ransomware"] == "Known"),
     }
 
 
@@ -141,6 +142,11 @@ def advisory_status(state_dir):
             if len(ids) != count or any(row["id"] not in ids for row in snapshot["advisories"]):
                 raise ValueError("Invalid CISA identifier index")
             snapshot["exploited_ids"] = index
+            if "ransomware_ids" in saved:
+                ransomware = saved["ransomware_ids"]
+                if not isinstance(ransomware, list) or not all(cve in ids for cve in ransomware):
+                    raise ValueError("Invalid ransomware index")
+                snapshot["ransomware_ids"] = ransomware
         return _status(snapshot)
     except FileNotFoundError:
         return _status(detail="Refresh to download the latest CISA catalog.")
@@ -174,7 +180,7 @@ def refresh_advisories(state_dir):
 
 def public_status(snapshot):
     """Omit the internal index from the catalog preview."""
-    return {key: value for key, value in snapshot.items() if key != "exploited_ids"}
+    return {key: value for key, value in snapshot.items() if key not in ("exploited_ids", "ransomware_ids")}
 
 
 def exploited_index(snapshot):

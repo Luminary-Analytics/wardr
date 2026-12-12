@@ -750,9 +750,9 @@ class AccountManager:
                 s_counts = supply_chain.get("summary") if isinstance(supply_chain.get("summary"), dict) else {}
                 sc_summary = {
                     "status": supply_chain.get("status"),
-                    "repos_detected": s_counts.get("repos_detected", 0),
-                    "manifests_scanned": s_counts.get("manifests_scanned", 0),
-                    "packages_checked": s_counts.get("packages_checked", 0),
+                    "repos_detected": supply_chain.get("repos_detected", s_counts.get("repos_detected", 0)),
+                    "manifests_scanned": supply_chain.get("manifests_scanned", s_counts.get("manifests_scanned", 0)),
+                    "packages_checked": supply_chain.get("packages_checked", s_counts.get("packages_checked", 0)),
                     "findings_count": len(sc_findings),
                 }
             risky_ports: list[dict] = []

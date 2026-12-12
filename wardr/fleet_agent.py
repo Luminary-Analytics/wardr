@@ -16,7 +16,8 @@ from . import (
     remediation, surface, updater,
 )
 from .monitor import Monitor
-from .state import host_info, read_software, save_local_json
+from .plan import prioritize_software
+from .state import host_info, read_software, save_device_scan, save_local_json
 
 
 _CRED_FILE = "fleet-credentials.json"
@@ -152,16 +153,17 @@ def collect_heartbeat(state_dir: Path, *, monitor: Monitor | None = None) -> dic
     """Collect a fast, compact defensive snapshot from this host."""
     info = host_info()
     scan_result = checks.scan()
-    save_local_json(state_dir / "latest-scan.json", scan_result)
+    mon = monitor or Monitor(state_dir=state_dir)
+    save_device_scan(state_dir, scan_result, mon)
     exp_result = exposure.collect_exposure()
     surf_result = surface.audit_exposure(exp_result, probe_local_tls=False)
     fim_result = fim.check_integrity(state_dir)
-    mon = monitor or Monitor(state_dir=state_dir)
+    mon.record_integrity(fim_result)
     mon_status = mon.poll()
     feed_rules = feeds.load_feed_rules(state_dir)
     hunt_result = hunting.analyze(mon_status, feed_rules=feed_rules)
     inv_result = inventory.collect_inventory(state_dir)
-    sw = read_software(state_dir / "software-assessment.json") or {}
+    sw = prioritize_software(read_software(state_dir / "software-assessment.json"), intel.advisory_status(state_dir)) or {}
 
     return {
         "wardr_version": updater.current_version(),
@@ -182,7 +184,7 @@ def _execute_allowlisted_command(state_dir: Path, command: dict) -> tuple[bool, 
 
     if action == "scan":
         res = checks.scan()
-        save_local_json(state_dir / "latest-scan.json", res)
+        save_device_scan(state_dir, res)
         return True, {"message": f"Completed posture scan ({len(res.get('checks', []))} checks)."}
     if action == "exposure":
         exp = exposure.collect_exposure()

@@ -19,6 +19,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .file_activity import FileActivity
+
 
 _HISTORY_SIZE = 2000
 _HISTORY_SCHEMA = """
@@ -38,6 +40,9 @@ CREATE TABLE IF NOT EXISTS baselines (
 )
 """
 _MAX_BASELINE_ITEMS = 4096
+# Neither a TCP endpoint nor a launch item can have an empty key. Persist this
+# marker so a successful empty sample stays distinct from a failed first read.
+_EMPTY_BASELINE = ""
 _LOG_LIMIT = 40
 _SNAPSHOT_LIMIT = 8192
 _SSH_FAILURE = re.compile(r"failed password|authentication failure|maximum authentication attempts", re.I)
@@ -46,6 +51,13 @@ _LAUNCH_ITEMS = "macOS launch items"
 _LINUX_SSH = "Linux SSH journal"
 _EGRESS_GUARD = "Outbound Egress Guard"
 _INTRUDER_GUARD = "Intruder Guard"
+_FILE_WATCH = "File activity"
+_CONTROLS = frozenset({
+    "macos-firewall", "macos-filevault", "macos-gatekeeper", "macos-sip", "macos-background-updates",
+    "linux-firewall", "linux-aslr", "linux-link-protections", "linux-mandatory-access", "linux-ssh-root",
+    "windows-firewall", "windows-defender", "windows-bitlocker", "windows-smb1", "windows-uac",
+    "windows-secure-boot", "windows-rdp-nla",
+})
 _WINDOWS_EVENTS = {
     "System": {
         7045: ("Service Control Manager", "medium", "Windows service installed",
@@ -347,9 +359,11 @@ class Monitor:
         self._poll_count = 0
         self._history_path = Path(state_dir) / "monitor-events.sqlite3" if state_dir is not None else None
         self._history_detail = None
+        self._files = FileActivity()
         self._events = self._load_history()
         self._baselines = self._load_baselines()
-        sources = [("tcp-listeners", _LISTENERS), ("egress-guard", _EGRESS_GUARD)]
+        sources = [("tcp-listeners", _LISTENERS), ("egress-guard", _EGRESS_GUARD),
+                   ("intruder-guard", _INTRUDER_GUARD), ("file-activity", _FILE_WATCH)]
         if self._system == "Darwin":
             sources.append(("macos-launch", _LAUNCH_ITEMS))
         elif self._system == "Linux":
@@ -384,7 +398,7 @@ class Monitor:
             stopping.wait(max(self.interval / 4, self.interval - (time.monotonic() - started)))
 
     def _load_baselines(self) -> dict[str, set[str]]:
-        result = {"listener": set(), "launch_item": set()}
+        result: dict[str, set[str]] = {}
         if self._history_path is None:
             return result
         try:
@@ -392,9 +406,14 @@ class Monitor:
                 return result
             with closing(sqlite3.connect(self._history_path, timeout=1)) as database:
                 database.execute(_BASELINE_SCHEMA)
-                for kind, item in database.execute("SELECT kind, item FROM baselines LIMIT ?", (_MAX_BASELINE_ITEMS,)):
-                    if kind in result and isinstance(item, str):
-                        result[kind].add(item)
+                for kind in ("listener", "launch_item"):
+                    rows = database.execute("SELECT item FROM baselines WHERE kind = ? LIMIT ?",
+                                            (kind, _MAX_BASELINE_ITEMS + 1))
+                    for (item,) in rows:
+                        if isinstance(item, str):
+                            known = result.setdefault(kind, set())
+                            if item != _EMPTY_BASELINE and len(known) < _MAX_BASELINE_ITEMS:
+                                known.add(item)
         except (OSError, sqlite3.Error, ValueError):
             pass
         return result
@@ -411,7 +430,7 @@ class Monitor:
                 database.executemany(
                     "INSERT INTO baselines (kind, item, first_seen, last_seen) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(kind, item) DO UPDATE SET last_seen = excluded.last_seen",
-                    [(kind, item, at, at) for kind, item, at in additions[:_MAX_BASELINE_ITEMS]],
+                    [(kind, item, at, at) for kind, item, at in additions],
                 )
         except (OSError, sqlite3.Error, ValueError):
             pass
@@ -438,10 +457,13 @@ class Monitor:
             os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
             with closing(sqlite3.connect(path, timeout=1)) as database, database:
                 database.execute(_HISTORY_SCHEMA)
-                database.executemany("INSERT OR IGNORE INTO events (id, at, payload) VALUES (?, ?, ?)", (
-                    (record["id"], record["at"], json.dumps(record, ensure_ascii=True, separators=(",", ":")))
-                    for record in records
-                ))
+                database.executemany(
+                    "INSERT INTO events (id, at, payload) VALUES (?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET at=excluded.at, payload=excluded.payload "
+                    "WHERE excluded.at > events.at",
+                    ((record["id"], record["at"], json.dumps(record, ensure_ascii=True, separators=(",", ":")))
+                     for record in records),
+                )
                 database.execute("DELETE FROM events WHERE id IN ("
                                  "SELECT id FROM events ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?)", (_HISTORY_SIZE,))
                 latest = _history_records(database)
@@ -487,14 +509,13 @@ class Monitor:
                            else "Wardr could not read the local TCP listening sockets.")
         coverage.insert(0, _coverage("tcp-listeners", _LISTENERS, listeners is not None, listener_detail))
 
-        # Lightweight continuous watch for high-risk outbound egress & remote login sessions
-        egress_ok = False
+        # Independent sources. Losing one must never suppress findings from the other.
         try:
-            from . import egress as egress_mod, guardian as guardian_mod
+            from . import egress as egress_mod
             eg_snap = egress_mod.collect_egress()
-            egress_ok = any(c.get("available") is True for c in (eg_snap.get("coverage") or []))
+            egress_ok = egress_mod.socket_coverage_complete(eg_snap.get("coverage"))
             at_now = _utc()
-            for alert in (eg_snap.get("alerts") or [])[:8]:
+            for alert in (eg_snap.get("alerts") or []):
                 if alert.get("severity") in ("critical", "high"):
                     events.append(_event(
                         at_now,
@@ -504,7 +525,21 @@ class Monitor:
                         _EGRESS_GUARD,
                         identity=f"egress/{alert.get('id')}/{alert.get('remote')}",
                     ))
-            for sess in guardian_mod._collect_sessions():
+            if eg_snap.get("summary", {}).get("high_risk_count", 0) > len(eg_snap.get("alerts") or []):
+                egress_ok = False
+        except Exception:
+            egress_ok = False
+        egress_detail = (
+            "Watches for suspicious outbound connections."
+            if egress_ok else "Outbound socket or alert coverage was incomplete. Review Outbound Traffic in Machine Guard."
+        )
+        coverage.append(_coverage("egress-guard", _EGRESS_GUARD, egress_ok, egress_detail))
+
+        try:
+            from . import guardian as guardian_mod
+            sessions, sessions_ok = guardian_mod._collect_sessions_with_status()
+            at_now = _utc()
+            for sess in sessions:
                 if sess.get("is_remote"):
                     events.append(_event(
                         at_now,
@@ -515,13 +550,87 @@ class Monitor:
                         identity=f"remote-session/{sess['user']}/{sess['tty']}/{sess['remote_host']}",
                     ))
         except Exception:
-            egress_ok = False
-        egress_detail = (
-            "Watches for shells or backdoors sending outbound traffic and unexpected remote logins."
-            if egress_ok else "Outbound socket watch was partially unavailable for this account."
+            sessions_ok = False
+        session_detail = (
+            "Checks OS login sessions for remote access."
+            if sessions_ok else "Wardr could not read login sessions. Check OS access for the Wardr account."
         )
-        coverage.append(_coverage("egress-guard", _EGRESS_GUARD, egress_ok, egress_detail))
+        coverage.append(_coverage("intruder-guard", _INTRUDER_GUARD, sessions_ok, session_detail))
+        try:
+            ok, detail, signals = self._files.sample()
+            for severity, summary in signals:
+                title = "Possible ransomware activity" if severity == "high" else "Rapid file rewrites"
+                events.append(_event(_utc(), severity, title, summary, _FILE_WATCH))
+        except (OSError, ValueError, RuntimeError):
+            ok, detail = False, "Wardr could not sample file activity."
+        coverage.append(_coverage("file-activity", _FILE_WATCH, ok, detail))
         return listeners, launch_items, events, coverage
+
+    def _merge_events_locked(self, events):
+        # Live observations reuse an ID. Keep the latest sighting so an ongoing
+        # session cannot age out of hunting. Replayed OS records keep their time.
+        history = {event["id"]: event for event in self._events}
+        changed = {}
+        for event in events:
+            key = event["id"]
+            if key not in history or event["at"] > history[key]["at"]:
+                history[key] = changed[key] = event
+        if changed:
+            self._events = sorted(history.values(), key=lambda event: (event["at"], event["id"]),
+                                  reverse=True)[:_HISTORY_SIZE]
+        return self._events if self._history_detail else list(changed.values())
+
+    def _record_scan_events(self, events):
+        if not events:
+            return
+        with self._poll_guard:
+            with self._guard:
+                unsaved = self._merge_events_locked(events)
+            if unsaved:
+                self._save_history(unsaved)
+
+    def record_control_changes(self, previous, scan):
+        """Compare raw, same-host checks before user dispositions are applied."""
+        previous = previous or {}
+        if previous.get("host") != scan.get("host") or previous.get("platform") != scan.get("platform"):
+            previous = {}
+        saved = previous.get("control_states")
+        states = {k: v for k, v in saved.items() if k in _CONTROLS and v in ("pass", "fail")} if isinstance(saved, dict) else {}
+        events = []
+        for snapshot in (previous, scan):
+            for check in snapshot.get("checks", []):
+                key, status = check.get("id"), check.get("status")
+                if key not in _CONTROLS or status not in ("pass", "fail"):
+                    continue
+                if snapshot is scan and status == "fail" and states.get(key) == "pass":
+                    events.append(_event(
+                        _utc(), "high", "Security control weakened",
+                        f"{check.get('title', key)[:160]} ({key}) passed previously and now fails its device check.",
+                        "Security controls",
+                    ))
+                states[key] = status
+        if states:
+            scan["control_states"] = states
+        self._record_scan_events(events)
+
+    def record_integrity(self, result):
+        events = []
+        if result.get("status") == "unavailable":
+            events.append(_event(
+                _utc(), "high", "Integrity baseline unavailable",
+                "Wardr could not verify the saved security configuration baseline. Check its permissions and integrity.",
+                "Security controls", identity="integrity/unavailable",
+            ))
+        for change in result.get("changes", [])[:64]:
+            label = change.get("label")
+            if label in ("/etc/ssh/sshd_config", "~/.ssh/authorized_keys", "/etc/hosts", "Windows hosts file"):
+                kind = change["change"]
+                events.append(_event(
+                    _utc(), "high", "Security configuration changed",
+                    f"{label} differs from its saved baseline ({kind.replace('_', ' ')}).",
+                    "Security controls", identity=f"integrity/{label}/{kind}",
+                ))
+        self._record_scan_events(events)
 
     def _poll(self, stopping=None):
         with self._poll_guard:
@@ -539,8 +648,10 @@ class Monitor:
                 if self._listeners is not None and listeners is not None:
                     events.extend(_listener_changes(at, self._listeners, listeners))
                 if listeners is not None:
-                    known_listeners = self._baselines["listener"]
-                    had_baseline = bool(known_listeners)
+                    had_baseline = "listener" in self._baselines
+                    known_listeners = self._baselines.setdefault("listener", set())
+                    if not had_baseline and not listeners:
+                        baseline_updates.append(("listener", _EMPTY_BASELINE, at))
                     current_keys = {f"{addr}:{port}" for addr, port in listeners}
                     novel = sorted(current_keys - known_listeners)
                     if had_baseline and novel:
@@ -561,8 +672,10 @@ class Monitor:
                 if self._launch_items is not None and launch_items is not None:
                     events.extend(_launch_changes(at, self._launch_items, launch_items))
                 if launch_items is not None:
-                    known_launch = self._baselines["launch_item"]
-                    had_launch_baseline = bool(known_launch)
+                    had_launch_baseline = "launch_item" in self._baselines
+                    known_launch = self._baselines.setdefault("launch_item", set())
+                    if not had_launch_baseline and not launch_items:
+                        baseline_updates.append(("launch_item", _EMPTY_BASELINE, at))
                     current_launch = {f"{label}/{name}" for label, name in launch_items}
                     novel_launch = sorted(current_launch - known_launch)
                     if had_launch_baseline and novel_launch:
@@ -571,7 +684,7 @@ class Monitor:
                                 at,
                                 "high",
                                 "Novel launch item (baseline drift)",
-                                f"Launch item {item_key} was not present in this host's persistent persistence baseline.",
+                                f"Launch item {item_key} was not present in this host's launch item baseline.",
                                 _LAUNCH_ITEMS,
                                 identity=f"baseline-launch/{item_key}",
                             ))
@@ -587,12 +700,7 @@ class Monitor:
                 self._last_sample = now
                 self._poll_count += 1
 
-                existing = {event["id"] for event in self._events}
-                new_events = list({event["id"]: event for event in events if event["id"] not in existing}.values())
-                if new_events:
-                    self._events = sorted(self._events + new_events, key=lambda event: (event["at"], event["id"]),
-                                          reverse=True)[:_HISTORY_SIZE]
-                unsaved = self._events if self._history_detail else new_events
+                unsaved = self._merge_events_locked(events)
             if baseline_updates:
                 self._save_baselines(baseline_updates)
             if unsaved:

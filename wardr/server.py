@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import secrets
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -293,8 +294,9 @@ class DashboardRequest(BaseHTTPRequestHandler):
         lengths = self.headers.get_all("Content-Length") or []
         maximum = (
             ASSESSMENT_UPLOAD_LIMIT if self.path == "/api/software/assess" else
-            300 * 1024 if self.path == "/api/watermarks/inspect" else
+            1024 * 1024 if self.path == "/api/watermarks/inspect" else
             48 * 1024 if self.path == "/api/report/submit" else
+            32 * 1024 if self.path in ("/api/check/disposition/batch", "/api/fix/batch", "/api/pentest/fix") else
             8192 if self.path == "/api/report/preview" else
             2048
         )
@@ -556,14 +558,14 @@ class DashboardRequest(BaseHTTPRequestHandler):
             self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except (feeds.FeedError, reporting.ReportingError, account.AccountError) as exc:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except updater.UpdaterError as exc:
             self._json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (local_ai.LocalAIError, ai_tiers.AITierError) as exc:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+        except (feeds.FeedError, reporting.ReportingError, account.AccountError, RuntimeError, subprocess.SubprocessError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except OSError:
-            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Wardr could not save the assessment in its state directory."})
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Wardr encountered a local storage error while completing this request."})
 
 
 def serve(state: WardrState, port: int, open_browser: bool, auto_advisories: bool, *, update_blocker: str | None = None):

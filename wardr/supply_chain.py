@@ -399,7 +399,7 @@ def _scan_java_manifest(path: Path, findings: list[dict], seen: set[tuple[str, s
     matches = _LOG4J_POM_RE.findall(text) if path.name == "pom.xml" else _LOG4J_GRADLE_RE.findall(text)
     for raw_ver in matches:
         ver = _parse_semver(raw_ver)
-        if ver and ver[0] == 2 and (ver[1], ver[2]) < (15, 0):
+        if ver and ver[0] == 2 and (ver[1], ver[2]) < (17, 1):
             key = ("log4shell", raw_ver, loc)
             if key not in seen:
                 seen.add(key)

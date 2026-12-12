@@ -1,12 +1,13 @@
 """Turn local evidence into ordered, verifiable remediation tasks."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 from .intel import exploited_index
-from .report import REPORT_CSS
+from .report import REPORT_CSS, parse_evidence_time
 
 
+_SEVERITY_RANK = {name: rank for rank, name in enumerate(("critical", "high", "medium", "low", "unknown"))}
 PRIORITIES = {"urgent": "Review now", "high": "Prioritize", "scheduled": "Schedule", "verify": "Verify"}
 PRIORITY_STYLE = {"urgent": "critical", "high": "high", "scheduled": "medium", "verify": "neutral"}
 SEVERITY_PRIORITY = {"critical": "urgent", "high": "high", "medium": "scheduled", "low": "scheduled"}
@@ -16,20 +17,37 @@ def prioritize_software(assessment, catalog):
     if assessment is None:
         return None
     index, coverage = exploited_index(catalog)
-    findings = [
-        {
+    ransomware = set(catalog.get("ransomware_ids", ()))
+    ransomware.update(row["id"] for row in catalog.get("advisories", ()) if row.get("ransomware") == "Known")
+    refreshed = parse_evidence_time(catalog.get("refreshed_at"))
+    stale = refreshed is None or not timedelta(0) <= datetime.now(timezone.utc) - refreshed <= timedelta(days=7)
+    findings = []
+    for item in assessment["findings"]:
+        matches = sorted(index.intersection(key.upper() for key in (item["advisory_id"], *item.get("aliases", ()))))
+        previous = not matches and coverage != "full" and item.get("known_exploited") is True
+        findings.append({
             **item,
-            "known_exploited": any(
-                identifier.upper() in index for identifier in (item["advisory_id"], *item.get("aliases", ()))
-            ),
-        }
-        for item in assessment["findings"]
-    ]
+            "known_exploited": bool(matches) or previous,
+            "kev_ids": matches,
+            "previous_kev_match": previous,
+            "ransomware_use": bool(ransomware.intersection(matches)),
+        })
+    findings.sort(key=lambda row: (
+        not row["known_exploited"], not row["ransomware_use"], _SEVERITY_RANK.get(row.get("severity"), 4),
+        row["advisory_id"], row["id"],
+    ))
     return {
         **assessment,
+        "summary": {
+            **assessment["summary"],
+            "known_exploited_findings": sum(row["known_exploited"] for row in findings),
+            "ransomware_findings": sum(row["ransomware_use"] for row in findings),
+        },
         "findings": findings,
         "kev": {
             "coverage": coverage,
+            "stale": stale,
+            "ransomware_index_complete": "ransomware_ids" in catalog,
             "catalog_version": catalog.get("catalog_version"),
             "refreshed_at": catalog.get("refreshed_at"),
         },
@@ -61,6 +79,12 @@ def _advisory_task(item):
         if severity == "unknown" else
         f"The supplied package version matches published affected data with {severity} severity."
     )
+    if item.get("previous_kev_match"):
+        rationale = "Previously matched CISA KEV. Refresh the incomplete catalog to verify this finding."
+    elif item.get("ransomware_use"):
+        rationale = "The affected version matches a CISA KEV entry with known ransomware campaign use."
+    if item.get("kev_ids"):
+        rationale += " " + ", ".join(item["kev_ids"])
     task = _task(
         "software/" + item["id"], "Published advisory", priority, rationale,
         f"{item['package']} {item['version']} · {item['advisory_id']}", [item.get("evidence")],
@@ -68,6 +92,9 @@ def _advisory_task(item):
         "Regenerate the deployed software inventory after the change and reassess it using a current advisory export.",
     )
     task["source_url"] = item.get("source_url")
+    task["severity"] = severity
+    task["known_exploited"] = exploited
+    task["ransomware_use"] = item.get("ransomware_use", False)
     return task
 
 
@@ -142,7 +169,12 @@ def build_plan(host, scan, exposure, hunting, software):
         ))
 
     rank = {name: index for index, name in enumerate(PRIORITIES)}
-    tasks.sort(key=lambda row: (rank[row["priority"]], row["source"], row["title"], row["id"]))
+    # Keep urgent local incidents ahead of patch work, then rank confirmed KEVs first.
+    tasks.sort(key=lambda row: (
+        rank[row["priority"]], row["source"] != "Local telemetry",
+        not row.get("known_exploited"), not row.get("ransomware_use"), row["source"],
+        _SEVERITY_RANK.get(row.get("severity"), 4), row["title"], row["id"],
+    ))
     coverage = [
         {"label": "Device checks", "detail": f"{len(checks)} checks in the latest scan." if scan else "A device scan has yet to run."},
         {
@@ -163,6 +195,16 @@ def build_plan(host, scan, exposure, hunting, software):
                       if software is not None else "Import an inventory and OSV advisories to assess software versions.",
         },
     ]
+    if software and software.get("kev"):
+        kev = software["kev"]
+        note = f"Catalog coverage is {kev['coverage'].replace('_', ' ')}."
+        if kev.get("stale") or kev["coverage"] != "full":
+            note += " Refresh the CISA catalog to check for newly listed vulnerabilities."
+        if not kev.get("ransomware_index_complete"):
+            note += " Ransomware campaign coverage is incomplete until the next catalog refresh."
+        if software["summary"].get("omitted_findings"):
+            note += " Only retained findings were reprioritized. Reassess the inventory after refreshing."
+        coverage.append({"label": "CISA KEV", "detail": note})
     return {
         "schema_version": 1,
         "host": host,
