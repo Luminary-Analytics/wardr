@@ -10,13 +10,15 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import account, actions, ai_tiers, assessment, changelog, checks, egress, exposure, feeds, fim, guardian, hunting, intel, inventory, legal, local_ai, pentest, remediation, reporting, supply_chain, surface, watermarks
 from .monitor import Monitor
 from .plan import build_plan, prioritize_software
-from .report import SEVERITIES, assess_posture
+from .report import SEVERITIES, assess_posture, check_with_current_evidence, monitoring_coverage_gap, parse_evidence_time
+
+_REAL_CHECKS_SCAN = checks.scan
 
 
 SCAN_PROFILES = {
@@ -186,7 +188,7 @@ def _evidence_hash(check: dict) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def read_dispositions(path: Path) -> dict[str, dict]:
+def read_dispositions(path: Path, *, keep_queued_updates: bool = False) -> dict[str, dict]:
     snapshot = read_local_json(path, 256 * 1024)
     if not snapshot or not isinstance(snapshot.get("items"), dict):
         return {}
@@ -204,13 +206,11 @@ def read_dispositions(path: Path) -> dict[str, dict]:
         note = entry.get("note", "")
         if not isinstance(at, str) or not isinstance(evidence_hash, str) or not isinstance(note, str):
             continue
-        if expires_at is not None:
-            if not isinstance(expires_at, str):
-                continue
-            try:
-                if datetime.fromisoformat(expires_at) <= now:
-                    continue
-            except ValueError:
+        if keep_queued_updates and kind == "queued" and check_id.endswith("-pending-updates"):
+            expires_at = None
+        elif expires_at is not None:
+            expiry = parse_evidence_time(expires_at)
+            if expiry is None or expiry <= now:
                 continue
         valid[check_id] = {
             "kind": kind,
@@ -278,7 +278,7 @@ class WardrState:
         self._last_auto_telemetry_at = 0.0
         self._scan = read_scan(self.scan_path, self.host["name"])
         self._software = read_software(self.software_path)
-        self._dispositions = read_dispositions(self.dispositions_path)
+        self._dispositions = read_dispositions(self.dispositions_path, keep_queued_updates=True)
         self._pentest_dispositions = read_dispositions(self.pentest_dispositions_path)
         saved_pentest = read_local_json(self.pentest_path, 1024 * 1024)
         self._pentest = saved_pentest if isinstance(saved_pentest, dict) and isinstance(saved_pentest.get("tests"), list) else None
@@ -340,19 +340,46 @@ class WardrState:
         now = datetime.now(timezone.utc)
         changed = False
         enriched: list[dict] = []
-        for item in items:
+        check_ids = {item.get("id") for item in items}
+        missing_updates = [
+            {
+                "id": check_id, "title": "Operating system security updates", "category": "Updates",
+                "severity": "high", "status": "unknown", "can_fix": False,
+                "risk": "Wardr has yet to verify that the queued security updates took effect.",
+                "evidence": "The latest scan did not return this update check.",
+                "remediation": "Restart your device and run a new scan to verify the updates.",
+            }
+            for check_id, entry in self._dispositions.items()
+            if entry["kind"] == "queued" and check_id.endswith("-pending-updates") and check_id not in check_ids
+        ]
+        for item in [*items, *actions.enrich_checks(missing_updates)]:
+            item = check_with_current_evidence(item, now)
             check_id = item.get("id")
             entry = self._dispositions.get(check_id) if isinstance(check_id, str) else None
             if entry is None:
                 enriched.append(item)
                 continue
             expires_at = entry.get("expires_at")
-            expired = False
-            if isinstance(expires_at, str):
-                try:
-                    expired = datetime.fromisoformat(expires_at) <= now
-                except ValueError:
-                    expired = True
+            disposition = {
+                "kind": entry["kind"], "at": entry["at"], "expires_at": expires_at,
+                "note": entry.get("note", ""),
+            }
+            if entry["kind"] == "queued" and check_id.endswith("-pending-updates"):
+                disposition["expires_at"] = None
+                if (
+                    item.get("status") == "fail" and item.get("restart_required") is not True
+                    and entry.get("evidence_hash") != _evidence_hash(item)
+                ):
+                    disposition["evidence_changed"] = True
+                if item.get("status") in ("pass", "not_applicable"):
+                    item = {
+                        **item, "status": "unknown", "can_fix": False,
+                        "evidence": "The saved result does not verify a restart after the update was queued.",
+                    }
+                enriched.append({**item, "disposition": disposition})
+                continue
+            expiry = parse_evidence_time(expires_at)
+            expired = expires_at is not None and (expiry is None or expiry <= now)
             if expired or item.get("status") == "pass":
                 self._dispositions.pop(check_id, None)
                 changed = True
@@ -364,15 +391,7 @@ class WardrState:
                     changed = True
                     enriched.append(item)
                     continue
-                enriched.append({
-                    **item,
-                    "disposition": {
-                        "kind": entry["kind"],
-                        "at": entry["at"],
-                        "expires_at": expires_at,
-                        "note": entry.get("note", ""),
-                    },
-                })
+                enriched.append({**item, "disposition": disposition})
                 continue
             enriched.append(item)
         return enriched, changed
@@ -383,18 +402,43 @@ class WardrState:
         except OSError:
             pass
 
+    def _verify_queued_updates_locked(
+        self, snapshot: dict, scan_started: datetime, booted_at: datetime | None,
+    ) -> None:
+        scan_time = parse_evidence_time(snapshot.get("scanned_at"))
+        now = datetime.now(timezone.utc)
+        if (
+            booted_at is None or booted_at > scan_started or scan_time is None
+            or not scan_started.replace(microsecond=0) <= scan_time <= now
+        ):
+            return
+        updated = dict(self._dispositions)
+        for check in snapshot.get("checks", []):
+            check_id = check.get("id")
+            entry = updated.get(check_id)
+            if (
+                not entry or entry["kind"] != "queued"
+                or not check_id.endswith("-pending-updates")
+                or check.get("restart_required") is True
+                or check_with_current_evidence(check, now).get("status") != "pass"
+            ):
+                continue
+            queued_at = parse_evidence_time(entry.get("at"))
+            if queued_at is not None and queued_at < booted_at:
+                updated.pop(check_id, None)
+        if len(updated) != len(self._dispositions):
+            save_local_json(self.dispositions_path, {"version": 1, "items": updated})
+            self._dispositions = updated
+
     def enriched_scan_snapshot(self) -> dict | None:
-        save_copy = None
         with self._lock:
             if not self._scan:
                 return None
             enriched_checks, changed = self._apply_dispositions_locked(actions.enrich_checks(self._scan.get("checks", [])))
             if changed:
-                save_copy = dict(self._dispositions)
-            result = {**self._scan, "checks": enriched_checks}
-        if save_copy is not None:
-            self._save_dispositions_payload(save_copy)
-        return result
+                self._save_dispositions_payload(self._dispositions)
+            scan_state = "running" if self._scan_running else "error" if self._scan_error else "complete"
+            return {**self._scan, "state": scan_state, "checks": enriched_checks}
 
     def set_check_disposition(self, check_id: str, kind: str, note: str = "") -> dict:
         if kind not in ("queued", "acknowledged", "clear"):
@@ -403,9 +447,9 @@ class WardrState:
             raise ValueError("Disposition note must be 240 characters or fewer.")
         cleaned_note = note.strip()
         with self._lock:
+            dispositions = dict(self._dispositions)
             if kind == "clear":
-                removed = self._dispositions.pop(check_id, None)
-                save_copy = dict(self._dispositions) if removed is not None else None
+                changed = dispositions.pop(check_id, None) is not None
                 result = {"ok": True, "id": check_id, "disposition": None}
             else:
                 snapshot = self._scan or {}
@@ -415,19 +459,19 @@ class WardrState:
                     raise ValueError("Only an active failing or unverified check from the latest scan can be marked queued or handled.")
                 if target.get("status") == "fail" and target.get("can_fix") is True:
                     raise ValueError("This check has a safe automatic fix. Apply the fix instead of acknowledging it.")
-                if kind == "queued" and not check_id.endswith("-pending-updates"):
+                is_update_check = check_id.endswith("-pending-updates")
+                if kind == "queued" and not is_update_check:
                     raise ValueError("Only pending OS update checks can be marked queued for restart.")
-                now = datetime.now(timezone.utc)
-                expires_at = (now + timedelta(days=7)).isoformat(timespec="seconds") if kind == "queued" else None
+                effective_kind = "queued" if is_update_check else kind
                 entry = {
-                    "kind": kind,
-                    "at": now.isoformat(timespec="seconds"),
-                    "expires_at": expires_at,
+                    "kind": effective_kind,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "expires_at": None,
                     "evidence_hash": _evidence_hash(target),
                     "note": cleaned_note,
                 }
-                self._dispositions[check_id] = entry
-                save_copy = dict(self._dispositions)
+                dispositions[check_id] = entry
+                changed = True
                 result = {
                     "ok": True,
                     "id": check_id,
@@ -438,8 +482,9 @@ class WardrState:
                         "note": entry["note"],
                     },
                 }
-        if save_copy is not None:
-            save_local_json(self.dispositions_path, {"version": 1, "items": save_copy})
+            if changed:
+                save_local_json(self.dispositions_path, {"version": 1, "items": dispositions})
+                self._dispositions = dispositions
         return result
 
     def set_check_dispositions_batch(self, check_ids: list[str], kind: str, note: str = "") -> dict:
@@ -452,16 +497,16 @@ class WardrState:
         cleaned_note = note.strip()
         updated: list[str] = []
         skipped_autofix: list[str] = []
-        save_copy = None
         with self._lock:
             snapshot = self._scan or {}
             by_id = {str(item.get("id") or ""): item for item in snapshot.get("checks", []) if item.get("id")}
-            now = datetime.now(timezone.utc)
+            at = datetime.now(timezone.utc).isoformat()
+            dispositions = dict(self._dispositions)
             for raw_id in check_ids:
                 if not isinstance(raw_id, str) or not raw_id or len(raw_id) > 120:
                     raise ValueError("Provide valid check IDs.")
                 if kind == "clear":
-                    if self._dispositions.pop(raw_id, None) is not None:
+                    if dispositions.pop(raw_id, None) is not None:
                         updated.append(raw_id)
                 else:
                     target = by_id.get(raw_id)
@@ -473,31 +518,28 @@ class WardrState:
                     is_update_check = raw_id.endswith("-pending-updates")
                     if kind == "queued" and not is_update_check:
                         continue
-                    effective_kind = "queued" if (is_update_check and kind in ("queued", "acknowledged")) else kind
-                    expires_at = (now + timedelta(days=7)).isoformat(timespec="seconds") if effective_kind == "queued" else None
-                    self._dispositions[raw_id] = {
+                    effective_kind = "queued" if is_update_check else kind
+                    dispositions[raw_id] = {
                         "kind": effective_kind,
-                        "at": now.isoformat(timespec="seconds"),
-                        "expires_at": expires_at,
+                        "at": at,
+                        "expires_at": None,
                         "evidence_hash": _evidence_hash(target),
                         "note": cleaned_note,
                     }
                     updated.append(raw_id)
             if updated:
-                save_copy = dict(self._dispositions)
+                save_local_json(self.dispositions_path, {"version": 1, "items": dispositions})
+                self._dispositions = dispositions
         if not updated and skipped_autofix:
             raise ValueError("Selected check(s) have automatic fixes — run Fix & Protect instead of acknowledging them.")
-        if save_copy is not None:
-            save_local_json(self.dispositions_path, {"version": 1, "items": save_copy})
         return {"ok": True, "updated": updated, "count": len(updated), "skipped_autofix": skipped_autofix}
 
     def status(self) -> dict:
-        save_copy = None
         with self._lock:
             snapshot = self._scan or {}
             enriched_checks, changed = self._apply_dispositions_locked(actions.enrich_checks(snapshot.get("checks", [])))
             if changed:
-                save_copy = dict(self._dispositions)
+                self._save_dispositions_payload(self._dispositions)
             scan = {
                 "id": self._scan_id,
                 "state": (
@@ -512,6 +554,7 @@ class WardrState:
                 "duration_ms": self._scan_duration_ms,
                 "modules": dict(self._scan_modules),
                 "updated_at": snapshot.get("scanned_at"),
+                "platform": snapshot.get("platform"),
                 "error": self._scan_error,
                 "checks": enriched_checks,
                 "fix_running": self._fix_running,
@@ -532,8 +575,6 @@ class WardrState:
             triage = dict(self._ai_triage) if isinstance(self._ai_triage, dict) else None
             triage_error = self._ai_triage_error
             ai_running = self._ai_running
-        if save_copy is not None:
-            self._save_dispositions_payload(save_copy)
         monitoring_status = self.monitor.status()
         threats = self.active_threats(monitoring_status)
         posture = assess_posture(scan, monitoring=monitoring_status, threats=threats)
@@ -643,7 +684,7 @@ class WardrState:
         monitoring_status = self.monitor.status()
         threats = self.active_threats(monitoring_status)
         posture = assess_posture(
-            {"updated_at": enriched_scan.get("scanned_at"), "checks": enriched_scan.get("checks", [])},
+            enriched_scan,
             monitoring=monitoring_status,
             threats=threats,
         )
@@ -1160,14 +1201,13 @@ class WardrState:
         with self._lock:
             if self._ai_running:
                 raise BusyError("An AI analysis is already running.")
-            snapshot = self._scan or {}
             self._ai_running = True
             self._ai_triage_error = None
         try:
+            snapshot = self.enriched_scan_snapshot() or {}
             monitoring_status = self.monitor.status()
             threats = self.active_threats(monitoring_status)
-            scan_view = {"updated_at": snapshot.get("scanned_at"), "checks": snapshot.get("checks", [])}
-            posture = assess_posture(scan_view, monitoring=monitoring_status, threats=threats)
+            posture = assess_posture(snapshot, monitoring=monitoring_status, threats=threats)
             result = ai_tiers.run_triage(
                 self.directory,
                 host=self.host,
@@ -1250,15 +1290,39 @@ class WardrState:
                 self._scan_progress = 4
         try:
             self._update_scan_step("posture", "running", "Inspecting OS firewall, disk encryption & hardening…")
-            snapshot = checks.scan()
+            scan_started = datetime.now(timezone.utc)
+            with self._lock:
+                cached_guard = self._guard
+            if (
+                profile == "light" and checks.scan is _REAL_CHECKS_SCAN
+                and isinstance(cached_guard, dict) and isinstance(cached_guard.get("checks"), list)
+            ):
+                cached_guard = {
+                    **cached_guard,
+                    "checks": [
+                        {**check, "verified_at": cached_guard.get("checked_at")}
+                        for check in cached_guard["checks"] if isinstance(check, dict)
+                    ],
+                }
+                snapshot = checks.scan(include_guard=True, guard_report=cached_guard)
+            else:
+                snapshot = checks.scan()
             all_checks = snapshot.get("checks", [])
             modules["posture_checks"] = len(all_checks)
             with self._lock:
+                passing_queued_update = any(
+                    check.get("status") == "pass"
+                    and self._dispositions.get(check.get("id"), {}).get("kind") == "queued"
+                    for check in all_checks
+                )
+            booted_at = checks.system_booted_at() if passing_queued_update else None
+            with self._lock:
                 self._scan = snapshot
-            try:
-                save_local_json(self.scan_path, snapshot)
-            except OSError:
-                error = "The scan completed. Wardr could not save it to local storage."
+                try:
+                    save_local_json(self.scan_path, snapshot)
+                    self._verify_queued_updates_locked(snapshot, scan_started, booted_at)
+                except OSError:
+                    error = "The scan completed. Wardr could not save the results or verify pending restarts in local storage."
 
             update_checks = [c for c in all_checks if (c.get("category") or "").lower() == "updates" or "update" in (c.get("id") or "")]
             cred_checks = [
@@ -1274,10 +1338,13 @@ class WardrState:
                 applicable = [c for c in items if c.get("status") != "not_applicable"]
                 failed = [c for c in applicable if c.get("status") == "fail"]
                 passed = [c for c in applicable if c.get("status") == "pass"]
+                unverified = len(applicable) - len(failed) - len(passed)
                 if not applicable:
                     return "done", f"Checked {fallback_label}"
                 if failed:
                     return "warn", f"{len(passed)} secured · {len(failed)} need attention"
+                if unverified:
+                    return "warn", f"{len(passed)} secured · {unverified} unverified"
                 return "done", f"All {len(passed)} checks verified secure"
 
             self._update_scan_step("posture", *summarize_group(os_checks, "OS hardening"))
@@ -1336,9 +1403,13 @@ class WardrState:
                     self._update_scan_step("fim", "warn", "File integrity baseline unavailable")
 
                 self._update_scan_step("threats", "running", "Evaluating live telemetry & threat-hunting rules…")
-                threats = self.active_threats()
+                monitoring_status = self.monitor.status()
+                threats = self.active_threats(monitoring_status)
+                monitoring_gap = monitoring_coverage_gap(monitoring_status, threats, datetime.now(timezone.utc))
                 if threats.get("count", 0) > 0:
                     self._update_scan_step("threats", "warn", f"Flagged {threats['count']} active threat pattern(s)")
+                elif monitoring_gap:
+                    self._update_scan_step("threats", "warn", monitoring_gap)
                 else:
                     self._update_scan_step("threats", "done", "0 active threats in live telemetry")
 
@@ -1415,22 +1486,21 @@ class WardrState:
                     self._update_scan_step("ai", "warn", "AI tier unavailable; deterministic results complete")
 
             self._update_scan_step("verdict", "running", "Building Red / Amber / Green report…")
-            save_copy = None
             with self._lock:
-                verdict_checks, changed = self._apply_dispositions_locked(all_checks)
+                verdict_snapshot = self._scan or snapshot
+                verdict_checks, changed = self._apply_dispositions_locked(verdict_snapshot.get("checks", []))
                 if changed:
-                    save_copy = dict(self._dispositions)
-            if save_copy is not None:
-                self._save_dispositions_payload(save_copy)
+                    self._save_dispositions_payload(self._dispositions)
+            monitoring_status = self.monitor.status()
             posture = assess_posture(
-                {"updated_at": snapshot.get("scanned_at"), "checks": verdict_checks},
-                monitoring=self.monitor.status(),
-                threats=self.active_threats(),
+                {**verdict_snapshot, "state": "error" if error else "complete", "checks": verdict_checks},
+                monitoring=monitoring_status,
+                threats=self.active_threats(monitoring_status),
             )
             self._update_scan_step(
                 "verdict",
                 "done" if posture["level"] == "green" else "warn",
-                f"{posture['label']} · {posture['addressed']} of {posture['securable_total']} securable items addressed",
+                f"{posture['label']} · {posture['secured']} of {posture['securable_total']} checks verified",
             )
         except Exception:
             error = "The scan stopped unexpectedly. Try running it again."

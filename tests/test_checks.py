@@ -150,6 +150,79 @@ class SSHRepairTests(TestCase):
         self.assertIn(b"everyone allow list", subprocess.check_output(["/bin/ls", "-led", str(ssh)]))
 
 
+class SystemBootTimeTests(TestCase):
+    def test_macos_reads_boot_seconds_and_microseconds(self):
+        fixture = "{ sec = 1713600000, usec = 48296 } Sat Apr 20 10:40:00 2024\n"
+        with (
+            patch.object(checks.platform, "system", return_value="Darwin"),
+            patch.object(checks, "_run", return_value=fixture) as run,
+        ):
+            result = checks.system_booted_at()
+        self.assertEqual(result, datetime.fromtimestamp(1713600000, timezone.utc).replace(microsecond=48296))
+        self.assertIs(result.tzinfo, timezone.utc)
+        run.assert_called_once_with("/usr/sbin/sysctl", "-n", "kern.boottime")
+
+    def test_macos_invalid_or_missing_boot_time_is_unavailable(self):
+        fixtures = (
+            None,
+            "unexpected output",
+            "{ sec = 1713600000, usec = 1000000 }",
+            "{ sec = 9999999999999999999999999, usec = 0 }",
+        )
+        with patch.object(checks.platform, "system", return_value="Darwin"):
+            for fixture in fixtures:
+                with self.subTest(fixture=fixture), patch.object(checks, "_run", return_value=fixture):
+                    self.assertIsNone(checks.system_booted_at())
+
+    def test_linux_reads_boot_time_from_proc(self):
+        fixture = "cpu   123 0 45\nintr 68\nbtime 1713600000\nprocesses 1471\n"
+        with (
+            patch.object(checks.platform, "system", return_value="Linux"),
+            patch.object(checks.Path, "read_text", return_value=fixture, autospec=True) as read,
+        ):
+            result = checks.system_booted_at()
+        self.assertEqual(result, datetime.fromtimestamp(1713600000, timezone.utc))
+        read.assert_called_once_with(Path("/proc/stat"), encoding="ascii")
+
+    def test_linux_invalid_or_unreadable_boot_time_is_unavailable(self):
+        with patch.object(checks.platform, "system", return_value="Linux"):
+            for fixture in ("", "btime invalid\n", "btime 0\n", "btime 9999999999999999999999999\n"):
+                with self.subTest(fixture=fixture), patch.object(checks.Path, "read_text", return_value=fixture):
+                    self.assertIsNone(checks.system_booted_at())
+            with patch.object(checks.Path, "read_text", side_effect=PermissionError):
+                self.assertIsNone(checks.system_booted_at())
+
+    def test_windows_reads_utc_boot_time_from_cim(self):
+        with (
+            patch.object(checks.platform, "system", return_value="Windows"),
+            patch.object(checks, "_powershell", return_value={"bootedAt": "2024-04-20T10:40:00.1234567Z"}) as powershell,
+        ):
+            result = checks.system_booted_at()
+        self.assertEqual(result, datetime(2024, 4, 20, 10, 40, 0, 123456, tzinfo=timezone.utc))
+        self.assertIs(result.tzinfo, timezone.utc)
+        self.assertIn("Get-CimInstance -ClassName Win32_OperatingSystem", powershell.call_args.args[0])
+        self.assertIn("LastBootUpTime", powershell.call_args.args[0])
+        self.assertIn("ToUniversalTime()", powershell.call_args.args[0])
+
+    def test_windows_invalid_or_missing_boot_time_is_unavailable(self):
+        fixtures = (
+            {},
+            {"bootedAt": 1713600000},
+            {"bootedAt": "invalid"},
+            {"bootedAt": "2024-04-20T10:40:00"},
+            {"bootedAt": "0001-01-01T00:00:00+01:00"},
+            {"bootedAt": "9999-12-31T00:00:00Z"},
+        )
+        with patch.object(checks.platform, "system", return_value="Windows"):
+            for fixture in fixtures:
+                with self.subTest(fixture=fixture), patch.object(checks, "_powershell", return_value=fixture):
+                    self.assertIsNone(checks.system_booted_at())
+
+    def test_unknown_platform_has_no_boot_evidence(self):
+        with patch.object(checks.platform, "system", return_value="Unknown"):
+            self.assertIsNone(checks.system_booted_at())
+
+
 class PatchStatusTests(TestCase):
     def test_macos_current_track_matches_and_stale_candidates_are_unknown(self):
         version = {"Display Version": "26.7", "Identifier": "MSU_UPDATE_CURRENT"}
@@ -181,17 +254,74 @@ class PatchStatusTests(TestCase):
         with patch.object(checks, "_powershell", return_value={"count": 1, "date": fresh}):
             self.assertEqual(checks._windows_patches()["status"], "fail")
 
+    def test_windows_requires_a_clear_restart_signal_before_passing(self):
+        fresh = datetime.now(timezone.utc).isoformat()
+        cases = (
+            ({"count": 0, "date": fresh}, "unknown", False),
+            ({"count": 0, "date": fresh, "restartRequired": 0}, "unknown", False),
+            ({"count": 0, "date": fresh, "restartRequired": False}, "pass", False),
+            ({"count": 0, "date": fresh, "restartRequired": True}, "fail", True),
+            ({"count": 1, "date": fresh, "restartRequired": True}, "fail", False),
+            ({"restartRequired": True}, "fail", True),
+        )
+        for result, status, restart_only in cases:
+            with (
+                self.subTest(result=result),
+                patch.object(checks, "_powershell", return_value=result) as powershell,
+            ):
+                finding = checks._windows_patches()
+                self.assertEqual(finding["status"], status)
+                self.assertEqual(finding.get("restart_required", False), restart_only)
+                if result.get("restartRequired") is True:
+                    self.assertIn("must restart", finding["evidence"])
+                self.assertIn("Microsoft.Update.SystemInfo).RebootRequired", powershell.call_args.args[0])
+
     def test_linux_apt_uses_local_security_candidates(self):
         output = (
             "Inst security-package [1] (2 Debian-Security:12/stable-security [amd64])\n"
             "Inst ordinary-package [1] (2 Debian:12/stable [amd64])\n"
         )
-        with patch.object(checks.Path, "is_file", return_value=True):
-            with patch.object(checks, "_apt_security_cache_date", return_value=datetime.now(timezone.utc)):
-                with patch.object(checks, "_run", return_value=output) as run:
-                    result = checks._linux_patches()
+        with (
+            patch.object(checks.Path, "is_file", return_value=True),
+            patch.object(checks.Path, "stat", side_effect=FileNotFoundError),
+            patch.object(checks, "_apt_security_cache_date", return_value=datetime.now(timezone.utc)),
+            patch.object(checks, "_run", return_value=output) as run,
+        ):
+            result = checks._linux_patches()
         self.assertEqual(result["status"], "fail")
         self.assertIn("security-package", result["evidence"])
         self.assertNotIn("ordinary-package", result["evidence"])
         self.assertIn("--simulate", run.call_args.args)
-        self.assertIn("--no-download", run.call_args.args)
+        self.assertNotIn("--no-download", run.call_args.args)
+
+    def test_linux_apt_observes_the_package_restart_marker(self):
+        cases = (
+            ("", True, "fail", True),
+            ("", False, "pass", False),
+            ("Inst security-package [1] (2 Debian-Security:12/stable-security [amd64])\n", True, "fail", False),
+        )
+        for output, marker_exists, status, restart_only in cases:
+            with (
+                self.subTest(marker_exists=marker_exists, output=output),
+                patch.object(checks.Path, "is_file", return_value=True),
+                patch.object(checks.Path, "stat", side_effect=None if marker_exists else FileNotFoundError, autospec=True) as read_marker,
+                patch.object(checks, "_apt_security_cache_date", return_value=datetime.now(timezone.utc)),
+                patch.object(checks, "_run", return_value=output),
+            ):
+                finding = checks._linux_patches()
+                self.assertEqual(finding["status"], status)
+                self.assertEqual(finding.get("restart_required", False), restart_only)
+                if marker_exists:
+                    self.assertIn("requires a system restart", finding["evidence"])
+                read_marker.assert_called_once_with(Path("/run/reboot-required"))
+
+    def test_linux_apt_cannot_pass_if_the_package_restart_marker_is_unreadable(self):
+        with (
+            patch.object(checks.Path, "is_file", return_value=True),
+            patch.object(checks.Path, "stat", side_effect=PermissionError),
+            patch.object(checks, "_apt_security_cache_date", return_value=datetime.now(timezone.utc)),
+            patch.object(checks, "_run", return_value=""),
+        ):
+            finding = checks._linux_patches()
+        self.assertEqual(finding["status"], "unknown")
+        self.assertIn("could not read", finding["evidence"])

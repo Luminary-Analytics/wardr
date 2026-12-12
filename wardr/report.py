@@ -2,9 +2,26 @@
 
 import json
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 SEVERITIES = ("critical", "high", "medium", "low")
+POSTURE_SCAN_MAX_AGE = timedelta(hours=2)
+_BASELINE_CHECKS = {
+    "macOS": {
+        "macos-firewall", "macos-filevault", "macos-gatekeeper", "macos-sip",
+        "macos-pending-updates", "macos-background-updates",
+    },
+    "Windows": {
+        "windows-firewall", "windows-defender", "windows-defender-signatures",
+        "windows-bitlocker", "windows-smb1", "windows-uac", "windows-secure-boot",
+        "windows-rdp-nla", "windows-pending-updates",
+    },
+    "Linux": {
+        "linux-firewall", "linux-aslr", "linux-link-protections", "linux-mandatory-access",
+        "linux-ssh-root", "linux-pending-updates",
+    },
+}
 REPORT_CSS = """
 :root{color-scheme:light;font:15px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif;color:#172820;background:#f3f5ee}
 *{box-sizing:border-box}
@@ -94,18 +111,14 @@ def _is_pending_update_id(check_id) -> bool:
     return isinstance(check_id, str) and check_id.endswith("-pending-updates")
 
 
-def _is_handled(check: dict) -> bool:
-    """Return True for legitimately queued OS updates or manually verified unknown checks."""
+def _is_queued(check: dict) -> bool:
     disp = check.get("disposition")
-    if not isinstance(disp, dict):
-        return False
-    status = check.get("status")
-    kind = disp.get("kind")
-    if status == "unknown" and kind == "acknowledged":
-        return True
-    if status == "fail" and _is_pending_update_id(check.get("id")) and kind == "queued":
-        return True
-    return False
+    return _is_pending_update_id(check.get("id")) and isinstance(disp, dict) and disp.get("kind") == "queued"
+
+
+def _is_acknowledged_unknown(check: dict) -> bool:
+    disp = check.get("disposition")
+    return check.get("status") == "unknown" and isinstance(disp, dict) and disp.get("kind") == "acknowledged"
 
 
 def _is_accepted_risk(check: dict) -> bool:
@@ -119,129 +132,167 @@ def _is_accepted_risk(check: dict) -> bool:
     )
 
 
-def assess_posture(scan: dict | None, *, monitoring: dict | None = None, threats: dict | None = None) -> dict:
+def _has_open_failure(check: dict) -> bool:
+    return (
+        check.get("status") == "fail"
+        and not _is_accepted_risk(check)
+        and (not _is_queued(check) or check["disposition"].get("evidence_changed") is True)
+    )
+
+
+def parse_evidence_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.utcoffset() is not None else None
+
+
+def check_with_current_evidence(check: dict, now: datetime) -> dict:
+    """Treat explicitly dated passes as unverified when the observation is stale."""
+    if check.get("status") not in ("pass", "not_applicable") or "verified_at" not in check:
+        return check
+    checked_at = parse_evidence_time(check["verified_at"])
+    if checked_at is not None and timedelta(0) <= now - checked_at <= POSTURE_SCAN_MAX_AGE:
+        return check
+    return {**check, "status": "unknown", "can_fix": False, "evidence": "The saved result for this check is out of date."}
+
+
+def monitoring_coverage_gap(monitoring: dict, threats: dict, now: datetime) -> str | None:
+    if monitoring.get("running") is not True:
+        if monitoring.get("running") is False:
+            return "Continuous monitoring is paused."
+        return "Continuous monitoring status is unavailable."
+    last_poll = parse_evidence_time(monitoring.get("last_poll"))
+    if last_poll is None:
+        return "A completed monitoring sample is unavailable."
+    interval = monitoring.get("interval")
+    if type(interval) not in (int, float) or not 0 <= interval <= 3600:
+        return "The monitoring interval is unavailable."
+    if not timedelta(0) <= now - last_poll <= timedelta(seconds=max(60, 3 * interval)):
+        return "The latest monitoring sample is out of date."
+    if threats.get("coverage_state") == "partial":
+        return "Some monitoring sources were unavailable at the last sample."
+    if threats.get("coverage_state") != "available" or threats.get("status") not in ("clear", "warning", "threat"):
+        return "Current threat monitoring coverage is unavailable."
+    return None
+
+
+def assess_posture(
+    scan: dict | None, *, monitoring: dict | None = None, threats: dict | None = None,
+    now: datetime | None = None,
+) -> dict:
     """Compute a transparent Red / Amber / Green protection verdict from local evidence."""
-    checks = list((scan or {}).get("checks") or [])
-    ready = bool((scan or {}).get("scanned_at") or (scan or {}).get("updated_at"))
-    outcomes = Counter(check.get("status") for check in checks)
-    handled_items = [check for check in checks if _is_handled(check)]
-    accepted_risk_items = [check for check in checks if _is_accepted_risk(check)]
-    unhandled_failures = [
-        check for check in checks
-        if check.get("status") == "fail" and not _is_handled(check) and not _is_accepted_risk(check)
-    ]
-    unhandled_unverified = [check for check in checks if check.get("status") == "unknown" and not _is_handled(check)]
-    queued_count = sum(1 for check in handled_items if check["disposition"]["kind"] == "queued")
-    acked_count = sum(1 for check in handled_items if check["disposition"]["kind"] == "acknowledged")
-    accepted_risks = len(accepted_risk_items)
-    findings = Counter(check.get("severity") for check in unhandled_failures)
+    scan = scan or {}
+    threats = threats or {}
+    now = now if now is not None else datetime.now(timezone.utc)
+    checks = [check_with_current_evidence(check, now) for check in scan.get("checks") or []]
+    scan_time = parse_evidence_time(scan.get("scanned_at", scan.get("updated_at")))
+    pending_initial_scan = scan_time is None and scan.get("state") == "running"
+    queued_count = sum(_is_queued(check) for check in checks)
+    acked_count = sum(_is_acknowledged_unknown(check) for check in checks)
+    accepted_risks = sum(_is_accepted_risk(check) for check in checks)
+    open_failures = [check for check in checks if _has_open_failure(check)]
+    findings = Counter(check.get("severity") for check in open_failures)
     by_severity = {severity: findings[severity] for severity in SEVERITIES}
 
-    secured = outcomes["pass"]
-    handled = len(handled_items)
-    addressed = secured + handled
-    failed = len(unhandled_failures)
-    unverified = len(unhandled_unverified)
-    not_applicable = outcomes["not_applicable"]
-    securable_total = secured + handled + accepted_risks + failed + unverified
-    fixable = sum(1 for check in unhandled_failures if check.get("can_fix") is True)
-    coverage_pct = round(100 * addressed / securable_total) if securable_total > 0 else None
+    secured = sum(check.get("status") == "pass" and not _is_queued(check) for check in checks)
+    not_applicable = sum(check.get("status") == "not_applicable" and not _is_queued(check) for check in checks)
+    missing = _BASELINE_CHECKS.get(scan.get("platform"), set()).difference(check.get("id") for check in checks)
+    unverified = sum(
+        check.get("status") not in ("pass", "fail", "not_applicable")
+        or (_is_queued(check) and check.get("status") != "fail")
+        for check in checks
+    )
+    failed = len(open_failures)
+    securable_total = len(checks) - not_applicable + len(missing)
+    fixable = sum(check.get("can_fix") is True for check in open_failures)
+    coverage_pct = round(100 * secured / securable_total) if securable_total else None
 
-    threat_status = (threats or {}).get("status", "clear")
-    threat_count = int((threats or {}).get("count", 0) or 0)
-    monitor_running = monitoring.get("running") if isinstance(monitoring, dict) else None
+    coverage_reasons = []
+    if scan_time is None:
+        coverage_reasons.append("No completed protection scan is available.")
+    elif not timedelta(0) <= now - scan_time <= POSTURE_SCAN_MAX_AGE:
+        coverage_reasons.append("The latest protection scan is out of date. Run a new scan.")
+    elif scan.get("state") == "error":
+        coverage_reasons.append("The latest protection scan encountered an error.")
+    elif scan.get("state") == "running":
+        coverage_reasons.append("The current protection scan is still in progress.")
+    if not (len(checks) - not_applicable):
+        coverage_reasons.append("No applicable security checks have results.")
+    if missing:
+        coverage_reasons.append(f"Results are missing for {len(missing)} baseline security checks.")
+    if unverified:
+        coverage_reasons.append(f"Wardr could not verify {unverified} {'security check' if unverified == 1 else 'security checks'}.")
+    monitoring_gap = monitoring_coverage_gap(monitoring or {}, threats, now)
+    if monitoring_gap:
+        coverage_reasons.append(monitoring_gap)
 
-    if not ready:
-        level = "pending"
-        label = "Scanning"
-        headline = "Running initial protection scan"
-        summary = "Wardr is checking your device settings to verify everything it can secure."
-        as_safe_as_possible = False
-    elif threat_status == "threat":
-        level = "red"
-        label = "Active threat"
+    threat_status = threats.get("status")
+    threat_count = int(threats.get("count", 0) or 0)
+    queued_summary = (
+        f"{queued_count} {'update check is' if queued_count == 1 else 'update checks are'} pending restart verification. "
+        "Restart your device and run a new scan to verify the updates."
+    )
+    if threat_status == "threat":
+        level, label = "red", "Active threat"
         headline = f"{threat_count} active {'threat' if threat_count == 1 else 'threats'} detected"
-        summary = "Immediate review required. Wardr's continuous monitor detected high-priority threat activity right now."
-        as_safe_as_possible = False
-    elif by_severity["critical"] > 0 or by_severity["high"] > 0:
-        level = "red"
-        label = "At risk"
+        summary = "Immediate review required. Wardr detected high-priority activity in the available telemetry."
+    elif by_severity["critical"] or by_severity["high"]:
+        level, label = "red", "At risk"
         urgent = by_severity["critical"] + by_severity["high"]
         headline = "Action required to protect this device"
+        summary = f"{urgent} high-impact {'issue needs' if urgent == 1 else 'issues need'} attention."
+    elif pending_initial_scan:
+        level, label = "pending", "Scanning"
+        headline = "Running initial protection scan"
+        summary = "Wardr is checking your device settings."
+    elif threat_status == "warning":
+        level, label = "amber", "Needs attention"
+        headline = "Suspicious activity needs review"
+        summary = f"Monitoring flagged {threat_count} {'pattern' if threat_count == 1 else 'patterns'} to inspect."
+    elif coverage_reasons:
+        level, label = "amber", "Limited coverage"
+        headline = "Protection coverage is limited"
+        summary = "Wardr needs current results from security checks and monitoring to confirm protection."
+    elif failed:
+        level, label = "amber", "Needs attention"
+        headline = "Security checks need attention"
+        summary = f"Resolve {failed} remaining {'issue' if failed == 1 else 'issues'} and run a new scan."
+    elif accepted_risks:
+        level, label = "amber", "Risk accepted"
+        headline = "Failing checks acknowledged"
         summary = (
-            f"{addressed} of {securable_total} securable checks are addressed. "
-            f"{urgent} high-impact {'issue needs' if urgent == 1 else 'issues need'} attention."
+            f"{accepted_risks} failing {'check remains' if accepted_risks == 1 else 'checks remain'} acknowledged as accepted risk. "
+            "Resolve the issues and run a new scan to verify protection."
         )
-        as_safe_as_possible = False
-    elif threat_status == "warning" or failed > 0 or unverified > 0 or accepted_risks > 0 or monitor_running is False:
-        level = "amber"
-        label = "Needs attention"
-        if threat_status == "warning":
-            headline = "Suspicious activity needs review"
-            summary = f"Continuous protection flagged {threat_count} {'pattern' if threat_count == 1 else 'patterns'} to inspect."
-        elif failed > 0:
-            headline = "Almost fully protected"
-            summary = (
-                f"{addressed} of {securable_total} securable checks are addressed. "
-                f"Resolve {failed} remaining {'item' if failed == 1 else 'items'} to reach maximum protection."
-            )
-        elif accepted_risks > 0:
-            label = "Risk accepted"
-            headline = "Not fully protected — failing checks acknowledged"
-            summary = (
-                f"{secured} of {securable_total} checks verified secure · "
-                f"{accepted_risks} failing {'check' if accepted_risks == 1 else 'checks'} acknowledged as accepted risk — "
-                "fix and re-scan to reach Green Protected."
-            )
-        elif unverified > 0:
-            headline = "Protected — some checks unverified"
-            summary = (
-                f"{addressed} of {securable_total} checks are verified or handled. "
-                f"{unverified} {'check' if unverified == 1 else 'checks'} could not be verified automatically."
-            )
-        else:
-            headline = "Continuous scanning is paused"
-            summary = f"All {addressed} securable checks are addressed, but real-time monitoring is currently inactive."
-        as_safe_as_possible = False
-    elif addressed > 0:
-        level = "green"
-        label = "Protected"
-        headline = "You are protected"
-        if handled > 0:
-            notes = []
-            if queued_count:
-                notes.append(f"{queued_count} queued (pending restart)")
-            if acked_count:
-                notes.append(f"{acked_count} acknowledged")
-            summary = (
-                f"{secured} of {securable_total} checks verified secure · "
-                f"{', '.join(notes)} · 0 active threats."
-            )
-        else:
-            summary = (
-                f"All {secured} of {securable_total} securable items are verified secure with zero active threats. "
-                "Your device is as safe as Wardr can make it."
-            )
-        as_safe_as_possible = True
+    elif queued_count:
+        level, label = "amber", "Pending restart"
+        headline = "Updates are awaiting restart verification"
+        summary = queued_summary
     else:
-        level = "amber"
-        label = "Limited coverage"
-        headline = "Protection coverage unavailable"
-        summary = "No verifiable security checks completed on this device."
-        as_safe_as_possible = False
+        level, label = "green", "Protected"
+        headline = "Security checks verified"
+        summary = f"All {securable_total} applicable checks passed. Wardr detected no active threats in the current telemetry."
 
     return {
         "level": level,
         "label": label,
         "headline": headline,
         "summary": summary,
-        "as_safe_as_possible": as_safe_as_possible,
+        "as_safe_as_possible": level == "green",
+        "coverage_limited": bool(coverage_reasons),
+        "coverage_reasons": coverage_reasons,
+        "monitoring_gap": monitoring_gap,
+        "restart_summary": queued_summary if queued_count else None,
         "secured": secured,
-        "handled": handled,
+        "handled": queued_count + acked_count,
         "queued": queued_count,
         "acknowledged": acked_count,
         "accepted_risks": accepted_risks,
-        "addressed": addressed,
+        "addressed": secured,
         "failed": failed,
         "unverified": unverified,
         "not_applicable": not_applicable,
@@ -253,9 +304,9 @@ def assess_posture(scan: dict | None, *, monitoring: dict | None = None, threats
 
 
 def report_data(host: dict, scan: dict, *, monitoring: dict | None = None, threats: dict | None = None) -> dict:
-    checks = scan["checks"]
-    outcomes = Counter(check.get("status") for check in checks)
-    posture = assess_posture(scan, monitoring=monitoring, threats=threats)
+    now = datetime.now(timezone.utc)
+    checks = [check_with_current_evidence(check, now) for check in scan["checks"]]
+    posture = assess_posture({**scan, "checks": checks}, monitoring=monitoring, threats=threats, now=now)
     payload = {
         "schema_version": 1,
         "host": host,
@@ -263,10 +314,11 @@ def report_data(host: dict, scan: dict, *, monitoring: dict | None = None, threa
         "posture": posture,
         "summary": {
             "action_needed": posture["failed"],
-            "passed": outcomes["pass"],
+            "passed": posture["secured"],
             "handled": posture["handled"],
-            "unverified": outcomes["unknown"],
-            "not_applicable": outcomes["not_applicable"],
+            "queued": posture["queued"],
+            "unverified": posture["unverified"],
+            "not_applicable": posture["not_applicable"],
             "by_severity": dict(posture["by_severity"]),
         },
         "checks": checks,
@@ -290,7 +342,9 @@ def json_report(data: dict) -> str:
 def text_report(data: dict) -> str:
     host = data["host"]
     summary = data["summary"]
-    posture = data.get("posture") or assess_posture(data)
+    posture = data.get("posture") or assess_posture(
+        data, monitoring=data.get("monitoring"), threats=data.get("threats")
+    )
     lines = [
         f"Wardr security report — {host['name']} ({host['os']})",
         f"Status           [{posture['level'].upper()}] {posture['label']} — {posture['headline']}",
@@ -301,10 +355,17 @@ def text_report(data: dict) -> str:
             f"{summary['unverified']} unverified  ·  {summary['not_applicable']} inapplicable"
         ),
     ]
+    for reason in posture.get("coverage_reasons", ()):
+        lines.append(f"  {reason}")
+    if posture.get("restart_summary"):
+        lines.append(posture["restart_summary"])
     for item in _ordered_checks(data["checks"]):
-        if item.get("status") not in ("fail", "unknown"):
+        queued = _is_queued(item)
+        if item.get("status") not in ("fail", "unknown") and not queued:
             continue
         status = item.get("severity", "unknown").upper() if item["status"] == "fail" else "UNVERIFIED"
+        if queued:
+            status = f"{status} · PENDING RESTART" if _has_open_failure(item) else "PENDING RESTART"
         lines.extend(["", f"[{status}] {item['title']} ({item['id']})"])
         for field in ("risk", "evidence", "remediation"):
             if item.get(field):
@@ -358,16 +419,16 @@ def _shield_svg(level: str) -> str:
 def _check_markup(check: dict) -> str:
     status = check.get("status")
     severity = check.get("severity")
-    handled = _is_handled(check)
+    queued = _is_queued(check)
+    acknowledged = _is_acknowledged_unknown(check)
     accepted_risk = _is_accepted_risk(check)
-    disp = check.get("disposition") if (handled or accepted_risk) else None
-    if status == "pass":
+    disp = check.get("disposition") if (queued or acknowledged or accepted_risk) else None
+    if queued and not _has_open_failure(check):
+        item_cls, mark_cls, mark_glyph = "item-amber", "amber", "!"
+        flag_style, label = "unverified", "Queued · Pending restart"
+    elif status == "pass":
         item_cls, mark_cls, mark_glyph = "item-pass", "pass", "✓"
         flag_style, label = "pass", "Secured"
-    elif handled and disp is not None:
-        item_cls, mark_cls, mark_glyph = "item-pass", "pass", "✓"
-        flag_style = "pass"
-        label = "Queued · Pending restart" if disp["kind"] == "queued" else "Acknowledged"
     elif accepted_risk and disp is not None:
         item_cls, mark_cls, mark_glyph = "item-amber", "amber", "!"
         flag_style, label = "unverified", "Accepted risk (still failing)"
@@ -378,9 +439,12 @@ def _check_markup(check: dict) -> str:
         mark_glyph = "!"
         flag_style = severity if severity in SEVERITIES else "high"
         label = f"{str(severity or 'high').title()} risk"
+        if queued:
+            label += " · Pending restart"
     elif status == "unknown":
         item_cls, mark_cls, mark_glyph = "item-amber", "amber", "?"
-        flag_style, label = "unverified", "Unable to verify"
+        flag_style = "unverified"
+        label = "Unable to verify · Acknowledged" if acknowledged else "Unable to verify"
     else:
         item_cls, mark_cls, mark_glyph = "item-neutral", "neutral", "–"
         flag_style, label = "neutral", "Not applicable"
@@ -389,12 +453,12 @@ def _check_markup(check: dict) -> str:
     descriptions = []
     if disp is not None:
         note = disp.get("note") or (
-            "Queued to install on next restart." if disp["kind"] == "queued"
-            else ("Acknowledged as accepted risk (check is still failing on OS)." if accepted_risk else "Manually confirmed by user.")
+            "Restart your device and run a new scan to verify updates." if queued
+            else ("Acknowledged as accepted risk (check is still failing on OS)." if accepted_risk else "Acknowledged for manual review.")
         )
         descriptions.append(f"<p><strong>Status note:</strong> {escape(str(note))}</p>")
     for label_text, key in (("Risk", "risk"), ("Evidence", "evidence"), ("Next step", "remediation")):
-        if check.get(key) and (label_text == "Evidence" or (status in ("fail", "unknown") and not handled)):
+        if check.get(key) and (label_text == "Evidence" or status in ("fail", "unknown")):
             descriptions.append(f"<p><strong>{label_text}:</strong> {escape(str(check[key]))}</p>")
     if check.get("verified_at"):
         descriptions.append(f"<p><strong>Rechecked:</strong> {escape(str(check['verified_at']))}</p>")
@@ -421,7 +485,8 @@ def html_report(data: dict) -> str:
 
     threats = data.get("threats")
     monitoring = data.get("monitoring")
-    if threats is not None:
+    if threats is not None or posture.get("monitoring_gap"):
+        threats = threats or {}
         t_status = threats.get("status", "clear")
         t_count = int(threats.get("count", 0) or 0)
         if t_status == "threat":
@@ -432,6 +497,10 @@ def html_report(data: dict) -> str:
             b_cls, b_icon = "banner warning", "!"
             b_title = f"{t_count} suspicious {'pattern' if t_count == 1 else 'patterns'} flagged"
             b_body = "Review the flagged telemetry in Wardr to confirm whether the activity is authorized."
+        elif posture.get("monitoring_gap"):
+            b_cls, b_icon = "banner warning", "!"
+            b_title = "Threat monitoring coverage is limited"
+            b_body = posture["monitoring_gap"]
         else:
             b_cls, b_icon = "banner", "✓"
             b_title = "No active threats detected"
@@ -450,13 +519,20 @@ def html_report(data: dict) -> str:
 
     groups = []
     ordered = _ordered_checks(data["checks"])
-    for title, included, empty in (
-        ("Needs attention", ("fail",), "Every applicable security check passed — no open findings."),
-        ("Secured checks", ("pass",), "No checks are currently marked secured."),
-        ("Unable to verify", ("unknown",), "All applicable checks were verified."),
-        ("Not applicable to this device", ("not_applicable",), ""),
+    need_action = [
+        item for item in ordered if item.get("status") == "fail" and (not _is_queued(item) or _has_open_failure(item))
+    ]
+    queued_items = [item for item in ordered if _is_queued(item) and not _has_open_failure(item)]
+    secured_items = [item for item in ordered if item.get("status") == "pass" and not _is_queued(item)]
+    unverified_items = [item for item in ordered if item.get("status") == "unknown" and not _is_queued(item)]
+    na_items = [item for item in ordered if item.get("status") == "not_applicable" and not _is_queued(item)]
+    for title, items, empty in (
+        ("Needs attention", need_action, "No open findings in the available results."),
+        ("Pending restart", queued_items, ""),
+        ("Secured checks", secured_items, "No checks are currently marked secured."),
+        ("Unable to verify", unverified_items, ""),
+        ("Not applicable to this device", na_items, ""),
     ):
-        items = [item for item in ordered if item.get("status") in included]
         if not items and not empty:
             continue
         markup = "".join(_check_markup(item) for item in items)
@@ -471,6 +547,13 @@ def html_report(data: dict) -> str:
         f'<span class="rag-light {tone}{" active" if level == tone else ""}"></span>'
         for tone in ("red", "amber", "green")
     )
+    gaps = "".join(f"<li>{escape(reason)}</li>" for reason in posture.get("coverage_reasons", ()))
+    coverage_details = f"<ul>{gaps}</ul>" if gaps else ""
+    restart_summary = posture.get("restart_summary")
+    restart_details = (
+        f'<p class="hero-summary">{escape(restart_summary)}</p>'
+        if restart_summary and restart_summary != posture["summary"] else ""
+    )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wardr Security Report — {escape(posture['label'])}</title><style>{REPORT_CSS}</style></head><body><main>
@@ -481,9 +564,11 @@ def html_report(data: dict) -> str:
     <div><span class="rag-bar"><span class="rag-lights" aria-hidden="true">{lights}</span>{escape(posture['label'])}</span></div>
     <h1>{escape(posture['headline'])}</h1>
     <p class="hero-summary">{escape(posture['summary'])}</p>
+    {coverage_details}
+    {restart_details}
     <p class="hero-meta">{escape(host['name'])} · {escape(host['os'])} {escape(host['version'])} · Scanned {escape(data['scanned_at'])} (UTC)</p>
     <div class="meter-block">
-      <div class="meter-row"><span>Securable checks protected</span><span>{addressed} of {securable} ({pct}%)</span></div>
+      <div class="meter-row"><span>Checks verified at scan time</span><span>{addressed} of {securable} ({pct}%)</span></div>
       <progress class="protection-meter" value="{addressed}" max="{max(securable, 1)}"></progress>
     </div>
     <div class="risks" aria-label="Open issues by severity">{risk_summary}</div>

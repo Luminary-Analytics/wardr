@@ -511,6 +511,10 @@ try {
         }
     }
 } catch {}
+try {
+    $restartRequired = (New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired
+    if ($restartRequired -is [bool]) { $result.restartRequired = $restartRequired }
+} catch {}
 $result | ConvertTo-Json -Compress -Depth 3
 """
 
@@ -522,6 +526,44 @@ def _powershell(script, timeout):
     binary = directory / "System32/WindowsPowerShell/v1.0/powershell.exe"
     output = _run(str(binary), "-NoProfile", "-NonInteractive", "-Command", script, timeout=timeout)
     return _json_object(output)
+
+
+def system_booted_at() -> datetime | None:
+    """Read the operating system's last boot time as an aware UTC datetime."""
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            output = _run("/usr/sbin/sysctl", "-n", "kern.boottime") or ""
+            match = re.match(r"\s*\{\s*sec\s*=\s*([0-9]+),\s*usec\s*=\s*([0-9]+)\s*\}", output)
+            if match is None:
+                return None
+            seconds, microseconds = map(int, match.groups())
+            booted_at = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=microseconds)
+        elif system == "Linux":
+            stats = Path("/proc/stat").read_text(encoding="ascii")
+            match = re.search(r"^btime[ \t]+([0-9]+)[ \t]*$", stats, re.MULTILINE)
+            if match is None:
+                return None
+            booted_at = datetime.fromtimestamp(int(match[1]), timezone.utc)
+        elif system == "Windows":
+            result = _powershell("""
+$bootedAt = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+if ($bootedAt -is [datetime]) {
+    @{bootedAt = $bootedAt.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress
+}
+""", timeout=5)
+            stamp = result.get("bootedAt")
+            if not isinstance(stamp, str):
+                return None
+            parsed = datetime.fromisoformat(stamp)
+            if parsed.utcoffset() is None:
+                return None
+            booted_at = parsed.astimezone(timezone.utc)
+        else:
+            return None
+    except (OSError, OverflowError, ValueError):
+        return None
+    return booted_at if datetime(1970, 1, 1, tzinfo=timezone.utc) < booted_at <= datetime.now(timezone.utc) else None
 
 
 def _windows_patches():
@@ -542,9 +584,21 @@ def _windows_patches():
                 evidence += f" Last successful automatic search was {date.date().isoformat()} UTC."
         elif count > 0:
             evidence += " Refresh Windows Update to verify that these results are current."
-    return _patches("windows-pending-updates", status, evidence,
-                    "Use Windows Update or the server's managed update service to check and install applicable updates.",
-                    _WINDOWS_UPDATES)
+    restart_required = result.get("restartRequired")
+    restart_only = restart_required is True and status != "fail"
+    next_step = "Use Windows Update or the server's managed update service to check and install applicable updates."
+    if restart_required is True:
+        restart_evidence = "Windows Update reports that this computer must restart to finish applying updates."
+        status = "fail"
+        evidence = restart_evidence if restart_only else f"{evidence} {restart_evidence}"
+        next_step = "Restart this computer, then run a new scan." if restart_only else f"{next_step} Restart if requested."
+    elif restart_required is not False and status == "pass":
+        status = "unknown"
+        evidence += " Windows Update did not report whether a restart is required."
+    finding = _patches("windows-pending-updates", status, evidence, next_step, _WINDOWS_UPDATES)
+    if restart_only:
+        finding["restart_required"] = True
+    return finding
 
 
 def _windows_checks(values):
@@ -757,7 +811,9 @@ def _apt_security_cache_date():
 def _linux_patches():
     if Path("/usr/bin/apt-get").is_file():
         cache_date = _apt_security_cache_date()
-        output = _run("/usr/bin/apt-get", "--simulate", "--with-new-pkgs", "--no-download",
+        # Simulation reads package metadata without downloading archives. --no-download
+        # can make APT reject a simulation when the archives are absent.
+        output = _run("/usr/bin/apt-get", "--simulate", "--with-new-pkgs",
                       "-o", "Debug::NoLocking=1", "upgrade", timeout=5)
         status, evidence = "unknown", "A recent local APT security index and a readable simulation were unavailable."
         if output is not None:
@@ -773,11 +829,28 @@ def _linux_patches():
                     evidence += " The cached security indexes may be stale."
             elif _fresh(cache_date):
                 status, evidence = "pass", "The APT simulation found no candidates labeled from a cached security source."
-        return _patches(
-            "linux-pending-updates", status, evidence,
-            "Refresh package lists through the distribution's update tool and review security upgrades, including held packages.",
-            _APT_UPDATES, title="Package security updates",
-        )
+        try:
+            Path("/run/reboot-required").stat()
+        except FileNotFoundError:
+            restart_required = False
+        except OSError:
+            restart_required = None
+        else:
+            restart_required = True
+        restart_only = restart_required is True and status != "fail"
+        next_step = "Refresh package lists through the distribution's update tool and review security upgrades, including held packages."
+        if restart_required is True:
+            restart_evidence = "A package update requires a system restart."
+            status = "fail"
+            evidence = restart_evidence if restart_only else f"{evidence} {restart_evidence}"
+            next_step = "Restart this computer, then run a new scan." if restart_only else f"{next_step} Restart if requested."
+        elif restart_required is None and status == "pass":
+            status = "unknown"
+            evidence += " Wardr could not read the package restart marker."
+        finding = _patches("linux-pending-updates", status, evidence, next_step, _APT_UPDATES, title="Package security updates")
+        if restart_only:
+            finding["restart_required"] = True
+        return finding
 
     if Path("/usr/bin/dnf").is_file() or Path("/usr/bin/dnf5").is_file():
         if Path("/usr/bin/dnf5").is_file():
@@ -806,7 +879,7 @@ def _linux_patches():
     )
 
 
-def scan():
+def scan(*, include_guard: bool = True, guard_report: dict | None = None):
     """Return a JSON-compatible, timestamped snapshot of this host."""
     from . import guardian, inventory, remediation
 
@@ -832,7 +905,11 @@ def scan():
     else:
         os_version, checks = platform.release(), []
     checks.extend(inventory.scan_ai_surface())
-    checks.extend(guardian.guardian_checks())
+    if include_guard:
+        if isinstance(guard_report, dict) and isinstance(guard_report.get("checks"), list):
+            checks.extend(guard_report["checks"])
+        else:
+            checks.extend(guardian.guardian_checks())
     return {
         "platform": {"Darwin": "macOS"}.get(system, system),
         "os_version": os_version,

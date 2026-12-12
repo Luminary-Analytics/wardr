@@ -212,7 +212,7 @@
               </div>
             </article>
 
-            <article class="card threat-panel" id="threat-panel" data-threat-state="clear" aria-live="polite">
+            <article class="card threat-panel" id="threat-panel" data-threat-state="warning" aria-live="polite">
               <div class="threat-header">
                 <div class="threat-title-row">
                   <span class="threat-emblem" id="threat-emblem" aria-hidden="true">
@@ -230,7 +230,7 @@
                   </div>
                 </div>
                 <div class="threat-header-actions">
-                  <span class="threat-pill" id="threat-pill">Monitoring</span>
+                  <span class="threat-pill" id="threat-pill">Waiting for telemetry</span>
                   <a href="#events" class="text-link">Live activity <span aria-hidden="true">↗</span></a>
                 </div>
               </div>
@@ -854,17 +854,17 @@
           <p class="vrep-summary" id="vrep-summary"></p>
           <p class="vrep-meta" id="vrep-meta"></p>
           <div class="vrep-meter-wrap">
-            <div class="vrep-meter-row"><span>Securable checks protected</span><strong id="vrep-meter-text">—</strong></div>
-            <progress class="protection-meter" id="vrep-meter" value="0" max="1"></progress>
+            <div class="vrep-meter-row"><span>Checks verified at scan time</span><strong id="vrep-meter-text">—</strong></div>
+            <progress class="protection-meter" id="vrep-meter" aria-label="Verified checks ratio" value="0" max="1"></progress>
           </div>
         </div>
       </div>
 
       <div class="vrep-body">
-        <div class="vrep-threat-bar" id="vrep-threat-bar" data-threat-state="clear">
+        <div class="vrep-threat-bar" id="vrep-threat-bar" data-threat-state="warning">
           <span class="vrep-threat-dot" aria-hidden="true"></span>
           <div>
-            <strong id="vrep-threat-title">No active threats detected right now</strong>
+            <strong id="vrep-threat-title">Waiting for threat monitoring results</strong>
             <p id="vrep-threat-detail"></p>
           </div>
         </div>

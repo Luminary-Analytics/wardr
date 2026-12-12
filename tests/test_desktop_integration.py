@@ -1,5 +1,6 @@
 """Tests for native desktop shell integration across Windows, macOS, and Linux packaging."""
 
+from datetime import datetime, timezone
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
@@ -98,21 +99,27 @@ class DesktopShellIntegrationTests(unittest.TestCase):
         self.assertIn('print("WARDR_DESKTOP_EVENT focus", flush=True)', server_src)
         self.assertIn("launch_url=None if desktop_shell else self.server.issue_launch_url()", server_src)
 
-    def test_batch_disposition_turns_unverified_and_manual_checks_green(self):
+    def test_batch_disposition_keeps_unverified_checks_and_pending_restarts_visible(self):
         from wardr.report import assess_posture
         from wardr.state import WardrState
 
         with TemporaryDirectory() as tmp:
             state = WardrState(Path(tmp), offline=True)
+            now = datetime.now(timezone.utc)
+            live = {
+                "now": now,
+                "monitoring": {"running": True, "interval": 30, "last_poll": now.isoformat(), "poll_count": 1},
+                "threats": {"status": "clear", "count": 0, "coverage_state": "available"},
+            }
             state._scan = {
-                "scanned_at": "2026-11-25T10:00:00+00:00",
+                "scanned_at": now.isoformat(),
                 "checks": [
                     {"id": "windows-firewall", "title": "Firewall", "status": "pass", "severity": "high", "evidence": "ok"},
                     {"id": "windows-bitlocker", "title": "BitLocker", "status": "unknown", "severity": "high", "evidence": "unverified"},
                     {"id": "windows-pending-updates", "title": "Updates", "status": "fail", "severity": "medium", "evidence": "1 update"},
                 ],
             }
-            before = assess_posture(state.enriched_scan_snapshot())
+            before = assess_posture(state.enriched_scan_snapshot(), **live)
             self.assertEqual(before["level"], "amber")
             self.assertEqual(before["unverified"], 1)
             self.assertEqual(before["failed"], 1)
@@ -124,22 +131,23 @@ class DesktopShellIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(result["count"], 2)
 
-            after = assess_posture(state.enriched_scan_snapshot())
-            self.assertEqual(after["level"], "green")
-            self.assertTrue(after["as_safe_as_possible"])
-            self.assertEqual(after["unverified"], 0)
+            after = assess_posture(state.enriched_scan_snapshot(), **live)
+            self.assertEqual(after["level"], "amber")
+            self.assertEqual(after["label"], "Limited coverage")
+            self.assertFalse(after["as_safe_as_possible"])
+            self.assertEqual(after["unverified"], 1)
             self.assertEqual(after["failed"], 0)
-            self.assertEqual(after["coverage_pct"], 100)
-            # Pending updates auto-uses 'queued' so reboot auto-verifies
+            self.assertEqual(after["coverage_pct"], 33)
             self.assertEqual(after["queued"], 1)
             self.assertEqual(after["acknowledged"], 1)
 
             # Changing evidence automatically invalidates the disposition and re-alerts
             state._scan["checks"][1]["status"] = "fail"
             state._scan["checks"][1]["evidence"] = "BitLocker disabled"
-            recheck = assess_posture(state.enriched_scan_snapshot())
+            recheck = assess_posture(state.enriched_scan_snapshot(), **live)
             self.assertEqual(recheck["level"], "red")
             self.assertEqual(recheck["failed"], 1)
+            self.assertEqual(recheck["queued"], 1)
 
     def test_show_scan_defines_repairable_and_refresh_isolates_render_errors(self):
         js = (REPO_ROOT / "wardr/static/wardr.js").read_text(encoding="utf-8")

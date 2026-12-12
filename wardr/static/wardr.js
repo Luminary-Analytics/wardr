@@ -365,10 +365,13 @@ function isPendingUpdateCheck(check) {
   return String(check?.id || "").endsWith("-pending-updates");
 }
 
+function isQueuedCheck(check) {
+  return check?.disposition?.kind === "queued";
+}
+
 function isHandledCheck(check) {
-  const kind = check?.disposition?.kind;
-  if (check?.status === "unknown" && kind === "acknowledged") return true;
-  if (check?.status === "fail" && isPendingUpdateCheck(check) && kind === "queued") return true;
+  if (isQueuedCheck(check)) return check.disposition.evidence_changed !== true;
+  if (check?.status === "unknown" && check?.disposition?.kind === "acknowledged") return true;
   return false;
 }
 
@@ -413,7 +416,7 @@ function dispositionMeta(check) {
 
 function checkStatus(check) {
   if (isHandledCheck(check)) {
-    return check.disposition.kind === "queued"
+    return isQueuedCheck(check)
       ? ["Queued · Pending restart", "queued"]
       : ["Verified manually", "queued"];
   }
@@ -422,7 +425,8 @@ function checkStatus(check) {
   }
   if (check.status === "fail") {
     const severity = severities.includes(check.severity) ? check.severity : "unknown";
-    return [severity === "unknown" ? "Needs attention" : capitalized(severity) + " risk", severity];
+    const label = severity === "unknown" ? "Needs attention" : capitalized(severity) + " risk";
+    return [label + (isQueuedCheck(check) ? " · Pending restart" : ""), severity];
   }
   if (check.status === "pass") return ["Secured", "pass"];
   if (check.status === "not_applicable") return ["Not applicable", "neutral"];
@@ -430,7 +434,8 @@ function checkStatus(check) {
 }
 
 function checkVisual(check) {
-  if (check.status === "pass" || isHandledCheck(check)) return ["pass", "✓"];
+  if (isHandledCheck(check)) return isQueuedCheck(check) ? ["amber", "!"] : ["pass", "✓"];
+  if (check.status === "pass") return ["pass", "✓"];
   if (isAcceptedRiskCheck(check)) return ["amber", "!"];
   if (check.status === "fail") {
     return check.severity === "critical" || check.severity === "high" ? ["red", "!"] : ["amber", "!"];
@@ -488,11 +493,11 @@ function findingCard(check, open) {
   if (subParts.length) heading.append(make("span", "finding-category", subParts.join(" · ")));
 
   const handled = isHandledCheck(check);
+  const queued = isQueuedCheck(check);
   const acceptedRisk = isAcceptedRiskCheck(check);
-  const hasDisposition = handled || acceptedRisk;
   const dispMeta = dispositionMeta(check);
   const right = make("span", "finding-summary-right");
-  if (hasDisposition) {
+  if (handled || acceptedRisk || queued) {
     const undoBtn = make("button", "button button-secondary button-small button-undo-disp", "Undo");
     undoBtn.type = "button";
     undoBtn.dataset.disposition = check.id;
@@ -502,7 +507,8 @@ function findingCard(check, open) {
       setCheckDisposition(check.id, "clear");
     });
     right.append(undoBtn);
-  } else if (check.status === "fail") {
+  }
+  if (check.status === "fail" && !handled && !acceptedRisk) {
     if (check.can_fix === true) {
       const quickFix = make("button", "button button-fix button-small", "Auto-fix");
       quickFix.type = "button";
@@ -550,11 +556,11 @@ function findingCard(check, open) {
   summary.append(glyph, heading, right);
 
   const body = make("div", "finding-body");
-  if (hasDisposition) {
+  if (handled || acceptedRisk || queued) {
     const markedAt = humanDate(check.disposition.at);
-    const statusText = check.disposition.kind === "queued"
+    const statusText = queued
       ? "Marked queued (pending restart)" + (markedAt ? " on " + markedAt : "")
-        + ". Wardr counts this item as addressed until your restart completes, and will automatically re-verify on future scans or re-alert immediately if a newer update appears."
+        + ". Restart this device and rescan. This item remains pending until Wardr verifies the fix."
       : acceptedRisk
         ? "Acknowledged as accepted risk" + (markedAt ? " on " + markedAt : "")
           + ". This security control is still failing on your OS, so device posture stays Amber until you fix it and re-scan."
@@ -569,13 +575,14 @@ function findingCard(check, open) {
   if (references) body.append(references);
 
   const actions = make("div", "finding-actions");
-  if (hasDisposition) {
+  if (handled || acceptedRisk || queued) {
     const restoreBtn = make("button", "button button-secondary button-small", "Restore to Needs action");
     restoreBtn.type = "button";
     restoreBtn.dataset.disposition = check.id;
     restoreBtn.addEventListener("click", () => setCheckDisposition(check.id, "clear"));
     actions.append(restoreBtn);
-  } else {
+  }
+  if (!handled && !acceptedRisk) {
     if (check.can_fix === true && check.status === "fail") {
       const button = make("button", "button button-primary button-small", "Review & apply fix");
       button.type = "button";
@@ -651,25 +658,29 @@ function fallbackPosture(scan) {
   const checks = scan?.checks || [];
   const attention = checks.filter((c) => c.status === "fail" && !isHandledCheck(c));
   const handled = checks.filter((c) => isHandledCheck(c));
-  const passed = checks.filter((c) => c.status === "pass");
-  const addressed = passed.length + handled.length;
+  const passed = checks.filter((c) => c.status === "pass" && !isQueuedCheck(c));
+  const addressed = passed.length;
   const unknown = checks.filter((c) => c.status === "unknown" && !isHandledCheck(c));
-  const securable = addressed + attention.length + unknown.length;
-  const ready = Boolean(scan?.updated_at);
+  const securable = addressed + handled.length + attention.length + unknown.length;
+  const initialScanRunning = !scan?.updated_at && scan?.state === "running";
   const red = attention.some((c) => c.severity === "critical" || c.severity === "high");
-  const level = !ready ? "pending" : red ? "red" : (attention.length || unknown.length) ? "amber" : addressed ? "green" : "amber";
+  const level = initialScanRunning ? "pending" : red ? "red" : "amber";
+  const queued = checks.filter(isQueuedCheck).length;
+  const coverageReason = "Run a new scan to verify security check coverage.";
   return {
     level,
-    label: level === "green" ? "Protected" : level === "red" ? "At risk" : level === "amber" ? "Needs attention" : "Scanning",
-    headline: !ready ? "Running initial protection scan"
-      : level === "green" ? "You are protected"
-      : level === "red" ? "Action required to protect this device" : "Almost fully protected",
-    summary: !ready ? "Wardr is checking everything it can secure on this device."
-      : `${addressed} of ${securable} securable items are addressed.`,
-    as_safe_as_possible: level === "green",
+    label: initialScanRunning ? "Scanning" : red ? "At risk" : "Limited coverage",
+    headline: initialScanRunning ? "Running initial protection scan"
+      : red ? "Action required to protect this device" : "Security check coverage is limited",
+    summary: initialScanRunning ? "Wardr is checking everything it can secure on this device."
+      : coverageReason + (queued > 0 ? " Restart this device and rescan to verify pending fixes." : ""),
+    as_safe_as_possible: false,
+    coverage_limited: !initialScanRunning,
+    coverage_reasons: initialScanRunning ? [] : [coverageReason],
+    monitoring_gap: "Current monitoring coverage could not be verified.",
     secured: passed.length,
     handled: handled.length,
-    queued: handled.filter((c) => c.disposition?.kind === "queued").length,
+    queued,
     acknowledged: handled.filter((c) => c.disposition?.kind === "acknowledged").length,
     addressed,
     failed: attention.length,
@@ -700,42 +711,47 @@ function showPosture(data) {
   const meter = element("protection-meter");
   const securable = posture.securable_total || 0;
   const secured = posture.secured || 0;
-  const handled = posture.handled || 0;
-  const addressed = posture.addressed ?? (secured + handled);
+  const queued = posture.queued || 0;
+  const addressed = posture.addressed ?? secured;
   meter.max = Math.max(securable, 1);
   meter.value = ready ? addressed : 0;
 
   if (ready && securable > 0) {
     setText("coverage-meter-value", numberFormat.format(addressed) + " of " + numberFormat.format(securable)
-      + (handled > 0 ? " addressed (" : " secured (") + (posture.coverage_pct ?? 0) + "%)");
-    if (posture.as_safe_as_possible) {
-      if ((posture.queued || 0) > 0) {
-        setText("protection-verdict", "All items verified or queued for restart — Wardr will auto-verify once you reboot.");
-      } else if (handled > 0) {
-        setText("protection-verdict", "All securable items are verified or acknowledged with zero active threats.");
-      } else {
-        setText("protection-verdict", "Everything Wardr can secure on this device is verified secure.");
-      }
-    } else if (threats.status === "threat") {
-      setText("protection-verdict", "Active threat detected right now — review the alert panel below immediately.");
-    } else if (posture.failed > 0) {
-      const fixText = posture.fixable > 0 ? " (" + plural(posture.fixable, "automatic fix") + " ready)" : "";
-      setText("protection-verdict", plural(posture.failed, "item") + " still need attention" + fixText + " to maximize protection.");
-    } else if (posture.unverified > 0) {
-      setText("protection-verdict", plural(posture.unverified, "check") + " could not be verified automatically.");
-    } else if ((posture.accepted_risks || 0) > 0) {
-      setText("protection-verdict", plural(posture.accepted_risks, "failing check") + " acknowledged as accepted risk — fix and re-scan to reach Green.");
-    } else {
-      setText("protection-verdict", "Continuous scanning is paused — restart Wardr to resume real-time monitoring.");
-    }
+      + " secured (" + (posture.coverage_pct ?? 0) + "%)");
   } else {
     setText("coverage-meter-value", scan.state === "running" ? "Scanning…" : "—");
-    setText("protection-verdict", scan.state === "running"
-      ? "Verifying firewall, disk encryption, system patches, and permissions…"
-      : "Run a scan to verify everything Wardr can secure.");
   }
 
-  // One-click Fix-to-Green CTA directly on the Overview hero card whenever device is not Green
+  const verdict = [];
+  if (threats.status === "threat") {
+    verdict.push("Active threat detected right now. Review the alert panel below immediately.");
+  }
+  if (posture.failed > 0) {
+    const fixText = posture.fixable > 0 ? " (" + plural(posture.fixable, "automatic fix") + " ready)" : "";
+    const needs = posture.failed === 1 ? " still needs attention" : " still need attention";
+    verdict.push(plural(posture.failed, "item") + needs + fixText + ".");
+  }
+  if (posture.coverage_limited) {
+    verdict.push(...(posture.coverage_reasons?.length
+      ? posture.coverage_reasons : ["Security check coverage is limited. Run a new scan to verify."]));
+  }
+  if (queued > 0) {
+    verdict.push(plural(queued, "fix") + " pending restart. Restart this device and rescan to verify.");
+  }
+  if (!verdict.length) {
+    if (posture.as_safe_as_possible) {
+      verdict.push("Everything Wardr can secure on this device is verified secure.");
+    } else if (posture.unverified > 0) {
+      verdict.push(plural(posture.unverified, "check") + " could not be verified automatically.");
+    } else if ((posture.accepted_risks || 0) > 0) {
+      verdict.push(plural(posture.accepted_risks, "failing check") + " acknowledged as accepted risk. Fix and rescan to verify.");
+    } else {
+      verdict.push(posture.summary || "Run a scan to verify everything Wardr can secure.");
+    }
+  }
+  setText("protection-verdict", verdict.join(" "));
+
   const heroFixBtn = element("hero-fix-button");
   const openItems = openActionableChecks(scan);
   const autoFixable = openItems.filter((c) => c.status === "fail" && (c.can_fix === true || c.action_guide?.can_script_fix === true));
@@ -751,8 +767,8 @@ function showPosture(data) {
     setText(
       "hero-fix-label",
       autoFixable.length > 0
-        ? (count === 1 ? "Fix 1 item → Go Green" : "Fix All (" + numberFormat.format(count) + ") → Go Green")
-        : (count === 1 ? "Fix 1 item → Go Green" : "Fix All (" + numberFormat.format(count) + ") → Go Green"),
+        ? (count === 1 ? "Fix 1 item" : "Fix All (" + numberFormat.format(count) + ")")
+        : "Review " + plural(count, "check"),
     );
   }
 
@@ -773,15 +789,22 @@ function showPosture(data) {
   // Update Reports tab live RAG preview
   const preview = element("report-rag-preview");
   preview.dataset.rag = level;
-  setText("report-rag-label", ready ? posture.label : "Pending scan");
-  setText("report-rag-headline", ready ? posture.headline : "Waiting for scan results");
-  setText("report-rag-summary", ready ? posture.summary : "Run a scan to generate your Red / Amber / Green security report.");
+  setText("report-rag-label", posture.label || "Pending scan");
+  setText("report-rag-headline", posture.headline || "Waiting for scan results");
+  setText("report-rag-summary", posture.summary || "Run a scan to generate your Red / Amber / Green security report.");
   const stats = ready ? [
-    addressed + " of " + securable + (handled > 0 ? " addressed" : " secured"),
-    ...(handled > 0 ? [plural(handled, "queued / handled")] : []),
+    addressed + " of " + securable + " secured",
+    ...(queued > 0 ? [plural(queued, "fix") + " pending restart"] : []),
+    ...(posture.acknowledged > 0 ? [plural(posture.acknowledged, "acknowledged item")] : []),
     plural(posture.failed || 0, "open item"),
-    threats.count ? plural(threats.count, "active threat") : "0 active threats",
   ] : [];
+  if (ready || posture.monitoring_gap) {
+    if (threats.count) {
+      stats.push(plural(threats.count, threats.status === "warning" ? "suspicious pattern" : "active threat"));
+    } else {
+      stats.push(posture.monitoring_gap ? "Limited monitoring coverage" : "0 active threats detected");
+    }
+  }
   replaceWhenChanged("report-rag-stats", stats, () => {
     element("report-rag-stats").replaceChildren(...stats.map((text) => make("span", "report-rag-stat", text)));
   });
@@ -791,12 +814,12 @@ function showPosture(data) {
   guard.dataset.rag = level;
 }
 
-function showThreats(threats, monitor) {
+function showThreats(threats, monitor, monitoringGap) {
   const panel = element("threat-panel");
   const status = threats?.status || "clear";
   const alerts = threats?.alerts || [];
   const count = threats?.count || 0;
-  panel.dataset.threatState = status;
+  panel.dataset.threatState = status === "clear" && monitoringGap ? "warning" : status;
 
   const checkedTime = humanTime(threats?.checked_at || monitor?.last_poll);
   const sourcesActive = threats?.sources_active ?? 0;
@@ -812,8 +835,12 @@ function showThreats(threats, monitor) {
     setText("threat-subtitle", "Continuous monitoring observed unusual activity worth confirming."
       + (checkedTime ? " Last checked " + checkedTime + "." : ""));
     setText("threat-pill", "Review needed");
+  } else if (monitoringGap) {
+    setText("threat-headline", "Limited monitoring coverage");
+    setText("threat-subtitle", monitoringGap);
+    setText("threat-pill", "Coverage limited");
   } else {
-    setText("threat-headline", "No active threats happening right now");
+    setText("threat-headline", "No active threats detected");
     const sensorNote = sourcesTotal > 0
       ? "Watching " + numberFormat.format(sourcesActive) + " of " + plural(sourcesTotal, "live sensor")
       : "Continuous telemetry ready";
@@ -858,18 +885,18 @@ function showThreats(threats, monitor) {
 
 function showScan(scan) {
   const checks = sortedChecks(scan.checks);
+  const posture = state.data?.posture || fallbackPosture(scan);
   const securable = checks.filter((check) => check.status !== "not_applicable");
   const attention = checks.filter((check) => check.status === "fail" && !isHandledCheck(check));
-  const handled = checks.filter((check) => isHandledCheck(check));
-  const unknown = checks.filter((check) => check.status === "unknown" && !isHandledCheck(check));
-  const passed = checks.filter((check) => check.status === "pass");
-  const addressed = [...handled, ...passed];
+  const unknown = checks.filter((check) => (check.status === "unknown" && !isHandledCheck(check))
+    || (isQueuedCheck(check) && isHandledCheck(check)));
+  const passed = checks.filter((check) => check.status === "pass" && !isQueuedCheck(check));
   const repairable = attention.filter((check) => check.can_fix === true || check.action_guide?.can_script_fix === true);
   const ready = Boolean(scan.updated_at);
   const scanDate = humanDate(scan.updated_at);
   const waiting = scan.state === "running" ? "Device scan is running…" : "Run a scan to verify this device.";
 
-  setText("risk-secured", ready ? numberFormat.format(addressed.length) : "–");
+  setText("risk-secured", ready ? numberFormat.format(passed.length) : "–");
   for (const severity of severities) {
     setText("risk-" + severity, ready ? numberFormat.format(attention.filter((check) => check.severity === severity).length) : "–");
   }
@@ -877,30 +904,29 @@ function showScan(scan) {
   // Overview filter pill counts
   setText("pill-count-all", numberFormat.format(securable.length));
   setText("pill-count-attention", numberFormat.format(attention.length));
-  setText("pill-count-secured", numberFormat.format(addressed.length));
+  setText("pill-count-secured", numberFormat.format(passed.length));
   setText("pill-count-unknown", numberFormat.format(unknown.length));
 
-  const handledSuffix = handled.length ? " · " + plural(handled.length, "queued / handled") : "";
-  const openTotal = attention.length + unknown.length;
+  const queued = posture.queued || 0;
+  const queueSummary = queued > 0 ? " · " + plural(queued, "fix") + " pending restart" : "";
+  const openTotal = attention.length + unknown.filter((check) => !isQueuedCheck(check)).length;
   setText("overview-checklist-subtitle", ready
     ? numberFormat.format(passed.length) + " of " + plural(securable.length, "securable check") + " verified secure"
-      + handledSuffix
-      + (openTotal ? " · " + plural(openTotal, "item") + " left to reach Green" : " · Everything securable is addressed")
+      + queueSummary
+      + (openTotal ? " · " + plural(openTotal, "item") + " to review" : "")
     : waiting);
 
   const fixAllBtn = element("checklist-fix-all");
   fixAllBtn.hidden = !(ready && openTotal > 0);
   if (openTotal > 0) {
-    setText("checklist-fix-all-label", openTotal === 1
-      ? "Fix 1 item → Go Green"
-      : "Fix All (" + numberFormat.format(openTotal) + ") → Go Green");
+    setText("checklist-fix-all-label", "Review " + plural(openTotal, "item"));
   }
-  if (ready && repairable.length > 0) {
+  if (ready && queued > 0) {
+    setText("overview-fixable-note", "Restart this device and rescan to verify pending fixes.");
+  } else if (ready && repairable.length > 0) {
     setText("overview-fixable-note", plural(repairable.length, "issue") + " can be fixed & protected right now with one click.");
-  } else if (ready && attention.length === 0 && unknown.length === 0 && addressed.length > 0) {
-    setText("overview-fixable-note", handled.length > 0
-      ? "All securable checks are verified or queued/handled — click Undo on any queued item to restore it."
-      : "All securable checks passed — no manual changes needed.");
+  } else if (ready && openTotal === 0) {
+    setText("overview-fixable-note", posture.summary || "");
   } else if (ready) {
     setText("overview-fixable-note", "Use the action buttons to jump to Settings, or mark a queued update / manual fix as handled.");
   } else {
@@ -908,18 +934,18 @@ function showScan(scan) {
   }
 
   const overviewShown = state.overviewFilter === "attention" ? attention
-    : state.overviewFilter === "secured" ? addressed
+    : state.overviewFilter === "secured" ? passed
     : state.overviewFilter === "unknown" ? unknown
     : securable;
-  const overviewEmpty = state.overviewFilter === "attention" ? "Every check is secured or queued — nothing needs action."
+  const overviewEmpty = state.overviewFilter === "attention" ? "No checks flagged for action in this scan."
     : state.overviewFilter === "secured" ? "No checks are marked secured yet."
-    : state.overviewFilter === "unknown" ? "All applicable checks were verified."
+    : state.overviewFilter === "unknown" ? "No checks in this scan are marked unverified."
     : "No securable checks were recorded in this scan.";
   renderFindings("priority-list", overviewShown, ready ? overviewEmpty : waiting);
 
   setText("checklist-subtitle", ready
     ? plural(passed.length, "secured")
-      + (handled.length ? " · " + plural(handled.length, "queued / handled") : "")
+      + queueSummary
       + " · " + plural(attention.length, "open finding") + " · " + plural(unknown.length, "unverified")
     : waiting);
   setText("last-scan", scanDate ? "Last full scan " + scanDate : "No scan recorded");
@@ -945,7 +971,7 @@ function showScan(scan) {
     });
   }
   const baseShown = filter === "attention" ? attention
-    : filter === "secured" ? addressed
+    : filter === "secured" ? passed
     : filter === "unknown" ? unknown
     : checks;
   const q = (state.checkSearch || "").trim().toLowerCase();
@@ -1253,6 +1279,7 @@ function renderWorkflowStage(data) {
   const wf = state.workflow;
   const scan = data.scan || {};
   const batch = data.fix_batch;
+  const posture = data.posture || fallbackPosture(scan);
 
   // Auto-surface when a scan or batch fix is actively running unless dismissed
   if (!wf.mode && !wf.dismissed) {
@@ -1298,6 +1325,7 @@ function renderWorkflowStage(data) {
   stage.hidden = false;
   stage.dataset.mode = isFix ? "fix" : "scan";
   stage.dataset.phase = allRevealed ? "complete" : "running";
+  stage.dataset.rag = posture.level || "pending";
 
   const displaySteps = rawSteps.map((step, index) => {
     if (index < wf.revealed) return step;
@@ -1318,25 +1346,20 @@ function renderWorkflowStage(data) {
   element("workflow-dismiss").hidden = !allRevealed;
 
   if (isFix) {
-    const succeeded = batch?.succeeded || 0;
     const total = batch?.total || rawSteps.length;
     setText("workflow-title", allRevealed
-      ? "Protection applied — " + plural(succeeded, "area") + " shielded & verified"
+      ? "Automatic fixes complete"
       : "Fixing & protecting your device…");
     setText("workflow-subtitle", allRevealed
-      ? "Rollback snapshots were saved automatically for every change."
+      ? posture.summary || "Review the security report for results."
       : "Hardening " + numberFormat.format(total) + " identified security " + (total === 1 ? "area" : "areas") + " with verification…");
   } else {
     const label = scan.profile_label || "Security scan";
-    const checks = sortedChecks(scan.checks || []);
-    const open = checks.filter((c) => c.status === "fail" && !isHandledCheck(c));
     setText("workflow-title", allRevealed
       ? label + " complete"
       : "Running " + label.toLowerCase() + "…");
     setText("workflow-subtitle", allRevealed
-      ? (open.length
-        ? "Identified " + plural(open.length, "item") + " that need attention."
-        : "Everything checked is verified or queued.")
+      ? posture.summary || "Review the security report for results."
       : "Scanning each layer of your device and verifying protections…");
   }
 
@@ -1372,20 +1395,18 @@ function renderWorkflowStage(data) {
   fixBtn.hidden = failing.length === 0;
   fixBtn.disabled = !state.connected || fixingNow || scan.state === "running";
   if (failing.length > 0) {
-    setText("workflow-fix-all-label", failing.length === 1
-      ? "Fix 1 item → Go Green"
-      : "Fix All (" + numberFormat.format(failing.length) + ") → Go Green");
+    setText("workflow-fix-all-label", "Review " + plural(failing.length, "item"));
   }
 
   if (failing.length === 0) {
-    setText("workflow-actions-title", "Everything Wardr can secure is protected");
-    setText("workflow-actions-note", "All securable checks are verified or handled with zero remaining open items.");
+    setText("workflow-actions-title", posture.label || "Scan results");
+    setText("workflow-actions-note", posture.summary || "");
   } else if (repairable.length > 0) {
-    setText("workflow-actions-title", plural(failing.length, "item") + " left to reach Green");
-    setText("workflow-actions-note", "Click Fix All to auto-fix eligible issues and walk through any remaining manual items.");
+    setText("workflow-actions-title", plural(failing.length, "item") + " to review");
+    setText("workflow-actions-note", "Apply automatic fixes and walk through any remaining manual items.");
   } else {
-    setText("workflow-actions-title", plural(manualOnly.length, "manual step") + " left to reach Green");
-    setText("workflow-actions-note", "Click Fix All to open the guided checklist with quick Settings links and one-click sign-off.");
+    setText("workflow-actions-title", plural(manualOnly.length, "manual step") + " to review");
+    setText("workflow-actions-note", "Open the guided checklist to review settings and confirm your changes.");
   }
 
   const todoSignature = failing.map((c) => [c.id, c.title, c.severity, c.can_fix, c.disposition?.kind, c.action_guide?.can_open_settings, c.action_guide?.can_script_fix]);
@@ -1400,37 +1421,34 @@ function renderMissionModal(data, isFix, displaySteps, allRevealed, pct, failing
   const modal = element("mission-dialog");
   if (!modal.open) return;
   const scan = data.scan || {};
-  const batch = data.fix_batch;
   const posture = data.posture || fallbackPosture(scan);
   const completedCount = displaySteps.filter((s) => ["done", "warn", "fixed", "failed"].includes(s.status)).length;
   const runningStep = displaySteps.find((s) => s.status === "running");
 
   modal.dataset.mode = isFix ? "fix" : "scan";
   modal.dataset.phase = allRevealed ? "complete" : "running";
-  modal.dataset.rag = isFix && allRevealed ? "green" : (posture.level || "pending");
+  modal.dataset.rag = posture.level || "pending";
 
-  setText("mission-badge-text", isFix
-    ? (allRevealed ? "Protection locked in" : "Active protection")
-    : (allRevealed ? (scan.profile_label || "Scan") + " complete" : (scan.profile_label || "Security scan")));
+  setText("mission-badge-text", allRevealed ? (posture.label || "Results")
+    : isFix ? "Applying fixes" : (scan.profile_label || "Security scan"));
   setText("mission-counter", numberFormat.format(completedCount) + " / " + numberFormat.format(displaySteps.length)
-    + (isFix ? " protected" : " layers"));
+    + (isFix ? " steps" : " layers"));
   setText("mission-pct", pct + "%");
   setText("mission-pct-label", isFix ? "PROTECTING" : "SCANNING");
   element("mission-progress").value = pct;
 
   if (isFix) {
-    const succeeded = batch?.succeeded || 0;
     setText("mission-title", allRevealed
-      ? plural(succeeded, "security area") + " protected & verified"
+      ? posture.headline || "Automatic fixes complete"
       : "Hardening & protecting your device…");
     setText("mission-ticker", allRevealed
-      ? "Every completed fix was verified against your live system state."
+      ? posture.summary || "Review the security report for results."
       : (runningStep ? runningStep.label + " — " + runningStep.detail : "Applying protections…"));
   } else {
     setText("mission-title", allRevealed
       ? (failing.length === 0 && posture.level === "green"
         ? "Your device is protected"
-        : posture.headline || "Almost fully protected")
+        : posture.headline || "Security scan complete")
       : "Sweeping " + (scan.profile_label || "device scan").toLowerCase() + "…");
     setText("mission-ticker", allRevealed
       ? (posture.summary || plural(posture.secured || 0, "check") + " verified secure.")
@@ -1458,20 +1476,20 @@ function renderMissionModal(data, isFix, displaySteps, allRevealed, pct, failing
     setText(
       "mission-fix-all-label",
       failing.length === 1
-        ? "FIX 1 ITEM → GO GREEN"
-        : "FIX ALL (" + numberFormat.format(failing.length) + ") → GO GREEN",
+        ? "REVIEW 1 ITEM"
+        : "REVIEW " + numberFormat.format(failing.length) + " ITEMS",
     );
   }
 
   if (failing.length === 0) {
-    setText("mission-actions-title", "All securable checks passed");
-    setText("mission-actions-note", "Everything Wardr can secure on this device is locked down and continuously monitored.");
+    setText("mission-actions-title", posture.label || "Scan results");
+    setText("mission-actions-note", posture.summary || "");
   } else if (repairable.length > 0) {
-    setText("mission-actions-title", plural(failing.length, "item") + " left to reach 100% Green");
-    setText("mission-actions-note", "Click FIX ALL to automatically fix eligible issues and walk through any remaining manual steps.");
+    setText("mission-actions-title", plural(failing.length, "item") + " to review");
+    setText("mission-actions-note", "Apply automatic fixes and walk through any remaining manual steps.");
   } else {
-    setText("mission-actions-title", plural(manualOnly.length, "manual step") + " left to reach 100% Green");
-    setText("mission-actions-note", "Click FIX ALL to open the guided checklist—jump right to Settings or check off verified items in seconds.");
+    setText("mission-actions-title", plural(manualOnly.length, "manual step") + " to review");
+    setText("mission-actions-note", "Open the guided checklist to review settings and confirm your changes.");
   }
 
   const todoSignature = failing.map((c) => [c.id, c.title, c.severity, c.can_fix, c.disposition?.kind, c.action_guide?.can_open_settings, c.action_guide?.can_script_fix]);
@@ -1491,12 +1509,11 @@ function renderVisualReportModal(data) {
   const level = posture.level || "pending";
   const checks = sortedChecks(scan.checks || []);
   const securable = checks.filter((c) => c.status !== "not_applicable");
-  const repairable = securable.filter((c) => c.status === "fail" && !isHandledCheck(c) && (c.can_fix === true || c.action_guide?.can_script_fix === true));
 
   element("visual-report-dialog").dataset.rag = level;
   element("vrep-hero").dataset.rag = level;
   setText("vrep-rag-label", posture.label || "Scanning");
-  setText("vrep-score-pill", (posture.coverage_pct ?? 0) + ((posture.handled || 0) > 0 ? "% addressed" : "% secured"));
+  setText("vrep-score-pill", posture.coverage_pct == null ? "Coverage unavailable" : posture.coverage_pct + "% secured");
   setText("vrep-title", posture.headline || "Security Protection Report");
   setText("vrep-summary", posture.summary || "");
   const hostLine = [
@@ -1507,41 +1524,42 @@ function renderVisualReportModal(data) {
   setText("vrep-meta", hostLine);
 
   const totalSec = posture.securable_total || 0;
-  const addressed = posture.addressed ?? ((posture.secured || 0) + (posture.handled || 0));
+  const addressed = posture.addressed ?? (posture.secured || 0);
   element("vrep-meter").max = Math.max(totalSec, 1);
   element("vrep-meter").value = addressed;
   setText("vrep-meter-text", numberFormat.format(addressed) + " of " + numberFormat.format(totalSec) + " (" + (posture.coverage_pct ?? 0) + "%)");
 
   const tBar = element("vrep-threat-bar");
-  tBar.dataset.threatState = threats.status || "clear";
-  setText("vrep-threat-title", threats.count
-    ? plural(threats.count, "active threat") + " detected right now"
-    : "No active threats happening right now");
+  const threatStatus = threats.status || "clear";
+  const monitoringGap = threatStatus === "clear" ? posture.monitoring_gap : null;
+  tBar.dataset.threatState = monitoringGap ? "warning" : threatStatus;
+  setText("vrep-threat-title", monitoringGap ? "Limited monitoring coverage"
+    : threats.count ? plural(threats.count, threatStatus === "warning" ? "suspicious pattern" : "active threat") + " detected"
+    : "No active threats detected");
   const cadence = monitor.running && monitor.interval
     ? "Continuous radar sweeping every " + Math.round(monitor.interval) + "s" + (monitor.poll_count ? " · Sweep #" + numberFormat.format(monitor.poll_count) : "")
     : "Continuous radar paused";
-  setText("vrep-threat-detail", cadence + " · " + numberFormat.format(threats.sources_active || 0) + " of "
-    + plural(threats.sources_total || 0, "live sensor") + " watching");
+  setText("vrep-threat-detail", monitoringGap || (cadence + " · " + numberFormat.format(threats.sources_active || 0) + " of "
+    + plural(threats.sources_total || 0, "live sensor") + " watching"));
 
   setText("vrep-count-secured", numberFormat.format(addressed));
   setText("vrep-count-action", numberFormat.format(posture.failed || 0));
   setText("vrep-count-unverified", numberFormat.format(posture.unverified || 0));
-  setText("vrep-count-threats", numberFormat.format(threats.count || 0));
-  element("vrep-tile-threats").dataset.clear = String((threats.count || 0) === 0);
+  setText("vrep-count-threats", monitoringGap ? "—" : numberFormat.format(threats.count || 0));
+  element("vrep-tile-threats").dataset.clear = String(threatStatus === "clear" && !monitoringGap);
 
   const openVrepItems = openActionableChecks(scan);
   const vrepFix = element("vrep-fix-all");
   vrepFix.hidden = openVrepItems.length === 0;
   if (openVrepItems.length > 0) {
-    setText("vrep-fix-all-label", openVrepItems.length === 1
-      ? "Fix 1 item → Go Green"
-      : "Fix All (" + numberFormat.format(openVrepItems.length) + ") → Go Green");
+    setText("vrep-fix-all-label", "Review " + plural(openVrepItems.length, "item"));
   }
 
   replaceWhenChanged("vrep-checklist", securable, () => {
     element("vrep-checklist").replaceChildren(...securable.map((check) => {
       const [visual, glyphChar] = checkVisual(check);
       const handled = isHandledCheck(check);
+      const queued = isQueuedCheck(check);
       const row = make("div", "vrep-row");
       row.dataset.visual = visual;
       const glyph = make("span", "check-glyph", glyphChar);
@@ -1549,15 +1567,13 @@ function renderVisualReportModal(data) {
       glyph.setAttribute("aria-hidden", "true");
       const info = make("div");
       info.append(make("strong", null, check.title));
-      const detailText = check.status === "pass"
-        ? (check.evidence || "Verified secure.")
-        : handled
-          ? (check.disposition.kind === "queued"
-            ? "Queued (pending restart) — will auto-verify after reboot. " + (check.evidence || "")
-            : "Manually fixed / acknowledged. " + (check.evidence || ""))
-          : (check.remediation || check.evidence || "Review this setting.");
+      const detailText = queued
+        ? "Restart this device and rescan to verify the fix. " + (check.evidence || "")
+        : check.status === "pass" ? (check.evidence || "Verified secure.")
+        : handled ? "Manually verified. " + (check.evidence || "")
+        : (check.remediation || check.evidence || "Review this setting.");
       info.append(make("p", null, detailText));
-      if (check.status === "fail") {
+      if (check.status === "fail" || queued) {
         const btns = buildTodoActionButtons(check);
         if (btns) info.append(btns);
       }
@@ -1586,7 +1602,7 @@ function renderStatus(data) {
   showOverviewGuard(data.guard);
   renderWorkflowStage(data);
   if (element("visual-report-dialog").open) renderVisualReportModal(data);
-  showThreats(data.threats, data.monitoring);
+  showThreats(data.threats, data.monitoring, (data.posture || fallbackPosture(data.scan)).monitoring_gap);
   showScan(data.scan);
   showAITiers(data.ai);
   showMonitoring(data.monitoring, data.scan);
@@ -1973,7 +1989,7 @@ async function setCheckDisposition(id, kind, note = "") {
   try {
     await request("/api/check/disposition", { id, kind, note });
     const msg = kind === "queued"
-      ? "Marked queued (pending restart) — Wardr will automatically verify once you reboot."
+      ? "Fix queued. Restart this device and rescan to verify."
       : kind === "acknowledged"
         ? "Marked handled — Wardr will re-alert automatically if new findings appear."
         : "Restored item to Needs action.";
@@ -2027,12 +2043,7 @@ function renderGreenChecklistModal() {
     return;
   }
 
-  setText(
-    "green-dialog-title",
-    items.length === 1
-      ? "1 step left to reach 100% Green"
-      : numberFormat.format(items.length) + " steps left to reach 100% Green",
-  );
+  setText("green-dialog-title", "Review " + plural(items.length, "security check"));
   setText(
     "green-select-all-label",
     "Select all (" + numberFormat.format(items.length) + ")",
@@ -2049,7 +2060,7 @@ function renderGreenChecklistModal() {
   if (state.pendingGreenApply) {
     setText("green-mark-fixed-btn", "Verifying…");
   } else if (selectedCount === items.length && selectedCount > 0) {
-    setText("green-mark-fixed-btn", "Verify all → Go Green");
+    setText("green-mark-fixed-btn", "Verify all");
   } else if (selectedCount > 0) {
     setText("green-mark-fixed-btn", "Verify " + numberFormat.format(selectedCount) + " selected");
   } else {
@@ -2188,7 +2199,8 @@ async function applyGreenChecklistSelection() {
       renderGreenChecklistModal();
     } else if (remaining.length === 0) {
       if (element("green-checklist-dialog").open) element("green-checklist-dialog").close();
-      state.actionNotice = { error: false, text: "All checks verified secure or queued — your device is now Green Protected!" };
+      const posture = state.data?.posture || fallbackPosture(state.data?.scan);
+      state.actionNotice = { error: false, text: posture.summary || "Review the security report for results." };
       renderNotice();
     } else {
       renderGreenChecklistModal();
@@ -2239,7 +2251,7 @@ async function startBatchFix(ids = null, includeScripts = false) {
     const mission = element("mission-dialog");
     mission.dataset.mode = "fix";
     mission.dataset.phase = "running";
-    mission.dataset.rag = "green";
+    mission.dataset.rag = "pending";
     if (!mission.open) mission.showModal();
     setText("mission-badge-text", "Active protection");
     setText("mission-title", "Hardening & protecting your device…");
