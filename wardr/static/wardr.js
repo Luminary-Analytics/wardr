@@ -761,6 +761,9 @@ function showPosture(data) {
   if (threats.status === "threat") {
     verdict.push("High-priority activity detected. Review the alerts and their timestamps.");
   }
+  if (posture.kev_matches) {
+    verdict.push(plural(posture.kev_matches, "CISA KEV match", "CISA KEV matches") + " in the last software assessment.");
+  }
   if (posture.failed > 0) {
     const fixText = posture.fixable > 0 ? " (" + plural(posture.fixable, "automatic fix") + " ready)" : "";
     const needs = posture.failed === 1 ? " still needs attention" : " still need attention";
@@ -835,6 +838,8 @@ function showPosture(data) {
   if (ready || posture.monitoring_gap) {
     if (threats.count) {
       stats.push(plural(threats.count, threats.status === "warning" ? "suspicious pattern" : "active threat"));
+    } else if (posture.kev_matches) {
+      stats.push(plural(posture.kev_matches, "CISA KEV match", "CISA KEV matches"));
     } else {
       stats.push(posture.monitoring_gap ? "Limited monitoring coverage" : "0 active threats detected");
     }
@@ -853,7 +858,7 @@ function showThreats(threats, monitor, monitoringGap) {
   const status = threats?.status || "clear";
   const alerts = threats?.alerts || [];
   const count = threats?.count || 0;
-  panel.dataset.threatState = status === "clear" && monitoringGap ? "warning" : status;
+  panel.dataset.threatState = status === "clear" && (monitoringGap || threats?.kev_matches) ? "warning" : status;
 
   const checkedTime = humanTime(threats?.checked_at || monitor?.last_poll);
   const sourcesActive = threats?.sources_active ?? 0;
@@ -869,6 +874,10 @@ function showThreats(threats, monitor, monitoringGap) {
     setText("threat-subtitle", "Continuous monitoring observed unusual activity worth confirming."
       + (checkedTime ? " Last checked " + checkedTime + "." : ""));
     setText("threat-pill", "Review needed");
+  } else if (threats?.kev_matches) {
+    setText("threat-headline", "Review known exploited vulnerabilities");
+    setText("threat-subtitle", "Check the inventory matches in Defense → Software." + (monitoringGap ? " " + monitoringGap : ""));
+    setText("threat-pill", "Patch review");
   } else if (monitoringGap) {
     setText("threat-headline", "Limited monitoring coverage");
     setText("threat-subtitle", monitoringGap);
@@ -1606,9 +1615,10 @@ function renderVisualReportModal(data) {
   const tBar = element("vrep-threat-bar");
   const threatStatus = threats.status || "clear";
   const monitoringGap = threatStatus === "clear" ? posture.monitoring_gap : null;
-  tBar.dataset.threatState = monitoringGap ? "warning" : threatStatus;
+  tBar.dataset.threatState = monitoringGap || (threatStatus === "clear" && posture.kev_matches) ? "warning" : threatStatus;
   setText("vrep-threat-title", monitoringGap ? "Limited monitoring coverage"
     : threats.count ? plural(threats.count, threatStatus === "warning" ? "suspicious pattern" : "active threat") + " detected"
+    : posture.kev_matches ? "Review known exploited vulnerabilities in the software inventory"
     : "No active threats detected");
   const cadence = monitor.running && monitor.interval
     ? "Continuous radar sweeping every " + Math.round(monitor.interval) + "s" + (monitor.poll_count ? " · Sweep #" + numberFormat.format(monitor.poll_count) : "")

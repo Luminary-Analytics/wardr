@@ -308,8 +308,12 @@ class WardrState:
             events[0].get("id") if events else None,
         )
         with self._lock:
+            # A catalog refresh or new inventory can change risk between monitor polls.
+            software, catalog = self._software, self._advisories
+            cache_key += (software, catalog)
             if self._threats_cache is not None and self._threats_cache_key == cache_key:
                 return dict(self._threats_cache)
+        prioritized = prioritize_software(software, catalog)
         feed_rules = feeds.load_feed_rules(self.directory)
         analysis = hunting.analyze(monitor_snapshot, feed_rules=feed_rules)
         alerts = analysis["alerts"]
@@ -326,6 +330,7 @@ class WardrState:
         sources_active = sum(1 for item in coverage if item.get("available") is True)
         result = {
             "status": threat_status,
+            "kev_matches": prioritized["summary"]["known_exploited_findings"] if prioritized else 0,
             "count": len(alerts),
             "critical_count": critical_count,
             "high_count": high_count,

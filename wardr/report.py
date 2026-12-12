@@ -232,6 +232,7 @@ def assess_posture(
 
     threat_status = threats.get("status")
     threat_count = int(threats.get("count", 0) or 0)
+    kev_matches = threats.get("kev_matches", 0)
     queued_summary = (
         f"{queued_count} {'update check is' if queued_count == 1 else 'update checks are'} pending restart verification. "
         "Restart your device and run a new scan to verify the updates."
@@ -240,6 +241,14 @@ def assess_posture(
         level, label = "red", "Active threat"
         headline = f"{threat_count} active {'threat' if threat_count == 1 else 'threats'} detected"
         summary = "Immediate review required. Wardr detected high-priority activity in the available telemetry."
+    elif kev_matches:
+        level, label = "red", "Inventory risk"
+        headline = "Known exploited vulnerabilities need review"
+        summary = (
+            f"The last software assessment has {kev_matches} CISA KEV "
+            f"{'match' if kev_matches == 1 else 'matches'}. Confirm the affected versions "
+            "in Defense → Software, patch deployed copies and reassess."
+        )
     elif by_severity["critical"] or by_severity["high"]:
         level, label = "red", "At risk"
         urgent = by_severity["critical"] + by_severity["high"]
@@ -286,6 +295,7 @@ def assess_posture(
         "coverage_limited": bool(coverage_reasons),
         "coverage_reasons": coverage_reasons,
         "monitoring_gap": monitoring_gap,
+        "kev_matches": kev_matches,
         "restart_summary": queued_summary if queued_count else None,
         "secured": secured,
         "handled": queued_count + acked_count,
@@ -501,6 +511,10 @@ def html_report(data: dict) -> str:
             b_cls, b_icon = "banner warning", "!"
             b_title = "Threat monitoring coverage is limited"
             b_body = posture["monitoring_gap"]
+        elif posture.get("kev_matches"):
+            b_cls, b_icon = "banner warning", "!"
+            b_title = "Review software inventory matches"
+            b_body = "An affected version in the assessed inventory does not establish compromise of this device."
         else:
             b_cls, b_icon = "banner", "✓"
             b_title = "No active threats detected"
