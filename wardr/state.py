@@ -272,6 +272,9 @@ class WardrState:
         self._guard_error = None
         self._advisory_running = False
         self._advisory_error = None
+        self._feed_running = False
+        self._feed_revision = None
+        self._feed_status = None
         self._exposure_running = False
         self._exposure_error = None
         self._exposure = None
@@ -311,7 +314,7 @@ class WardrState:
             # A catalog refresh or new inventory can change risk between monitor polls.
             software, catalog = self._software, self._advisories
             project_scan = self._supply_chain
-            cache_key += (software, catalog, project_scan)
+            cache_key += (software, catalog, project_scan, feeds.cache_revision(self.directory))
             if self._threats_cache is not None and self._threats_cache_key == cache_key:
                 return dict(self._threats_cache)
         prioritized = prioritize_software(software, catalog)
@@ -637,6 +640,7 @@ class WardrState:
             "ai": ai_info,
             "monitoring": monitoring_payload,
             "intel": advisories,
+            "feed": self.feed_status(),
             "offline": self.offline,
         }
 
@@ -887,7 +891,7 @@ class WardrState:
                 "running": matching, "result": prioritized,
                 "catalog_coverage": intel.exploited_index(catalog)[1],
             },
-            "feed": feeds.feed_status(self.directory),
+            "feed": self.feed_status(),
             "remediation_history": remediation.list_history(self.directory),
             "plan": build_plan(self.host, scan, local_exposure, hunting_result, prioritized,
                                projects=project_tasks(sc_payload["result"], catalog)),
@@ -1796,7 +1800,29 @@ class WardrState:
                 self._software_running = False
 
     def feed_status(self) -> dict:
-        return feeds.feed_status(self.directory)
+        revision = feeds.cache_revision(self.directory)
+        with self._lock:
+            if self._feed_status is None or self._feed_revision != revision:
+                self._feed_status = feeds.feed_status(self.directory)
+                self._feed_revision = revision
+            return {**self._feed_status, "running": self._feed_running}
+
+    def refresh_feed(self) -> dict:
+        if self.offline:
+            raise ValueError("Defense feed downloads are disabled in offline mode.")
+        with self._lock:
+            if self._feed_running:
+                raise BusyError("A defense feed refresh is already running.")
+            self._feed_running = True
+        try:
+            status = feeds.refresh_feed(self.directory)
+            with self._lock:
+                self._feed_status = None
+                self._threats_cache = None
+            return status
+        finally:
+            with self._lock:
+                self._feed_running = False
 
     def preview_report(self, kind: str, item_id: str, *, notes: str = "", suspected_zero_day: bool = False) -> dict:
         source_item = None

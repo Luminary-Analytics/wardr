@@ -254,6 +254,18 @@ comparable packages or usable advisories, Wardr keeps the previous assessment
 and reports the coverage gap. Review the assessment date and scope before
 acting. Each successful assessment replaces the previous inventory.
 
+### Update detection rules and package advisories
+
+Choose **Threat intelligence → Update defenses** in this checkout or run
+`wardr feed --refresh` on Wardr 0.5.0. Wardr downloads the public feed and
+its detached signature from getwardr.com and checks the signature with its
+pinned key. The request sends no inventory or event data. Use `wardr feed`
+to check the installed version. The dashboard can use cached rules offline.
+
+Wardr rechecks recent events against the new rules. Run a software assessment
+to check installed versions. A feed update does not patch packages. CISA
+catalog updates and application updates use separate controls.
+
 ## Early warnings and patch priorities
 
 Open **Events** for source coverage and **Defense → Plan** for investigation

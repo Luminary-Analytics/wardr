@@ -118,6 +118,7 @@ const state = {
   pendingAiSave: false,
   aiConfigData: null,
   pendingIntel: false,
+  pendingFeed: false,
   pendingFix: false,
   pendingBatchFix: false,
   pendingScriptTarget: null,
@@ -339,6 +340,9 @@ function renderControls() {
   element("ai-triage-button").disabled = !canTriage;
   setText("ai-triage-button", aiRunning ? "Analyzing…" : "Run AI triage");
   element("confirm-scan-dialog").disabled = !state.connected || scanning || fixing;
+  const updatingFeed = state.pendingFeed || state.data?.feed?.running;
+  element("feed-button").disabled = !state.connected || updatingFeed || state.data?.offline === true;
+  setText("feed-button", updatingFeed ? "Updating…" : "Update defenses");
   element("intel-button").disabled = !state.connected || refreshing || state.data?.offline === true;
   setText("intel-button", state.data?.offline ? "Offline mode" : refreshing ? "Refreshing…" : "Refresh catalog");
   for (const button of document.querySelectorAll("[data-fix]")) {
@@ -1695,6 +1699,13 @@ function renderStatus(data) {
   showAITiers(data.ai);
   showMonitoring(data.monitoring, data.scan);
   showIntel(data.intel);
+  const feed = data.feed;
+  setText("feed-state", feed?.available ? "Rapid-Defense Feed · " + feed.version : "Rapid-Defense Feed");
+  setText("feed-detail", feed?.available
+    ? plural(feed.rule_count, "event rule") + " · " + plural(feed.advisory_count, "advisory", "advisories")
+      + " · Checked " + humanDate(feed.verified_at)
+    : data.offline ? "No feed installed. Go online to update defenses or import a signed feed."
+      : "Download signed event rules and software advisories from getwardr.com.");
   renderAccount(data.account);
   renderWhatsNew(data.whats_new, data.account);
   renderNotice();
@@ -2518,6 +2529,26 @@ async function runAiTriage() {
   } finally {
     state.pendingTriage = false;
     await refreshAfterAction();
+    renderControls();
+  }
+}
+
+async function refreshFeed() {
+  if (state.pendingFeed || state.data?.offline) return;
+  state.pendingFeed = true;
+  state.actionNotice = null;
+  renderControls();
+  renderNotice();
+  try {
+    const feed = await request("/api/feed/refresh", {});
+    state.actionNotice = { error: false, text: "Verified defense feed " + feed.version
+      + ". New rules are active. Rescan software to check package versions." };
+  } catch (error) {
+    state.actionNotice = { error: true, text: errorText(error, "Wardr could not update the defense feed.") };
+  } finally {
+    state.pendingFeed = false;
+    await refreshAfterAction();
+    renderNotice();
     renderControls();
   }
 }
@@ -4289,6 +4320,7 @@ element("ai-cloud-preset").addEventListener("change", () => {
   }
 });
 element("intel-button").addEventListener("click", refreshIntel);
+element("feed-button").addEventListener("click", refreshFeed);
 element("updates-button").addEventListener("click", () => {
   element("updates-dialog").showModal();
   refreshUpdates();

@@ -6,8 +6,9 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
-from wardr import reporting
+from wardr import feeds, reporting
 from wardr.server import DashboardServer
 from wardr.state import WardrState
 
@@ -88,6 +89,26 @@ class Phase1DashboardEndpointsTests(unittest.TestCase):
             return resp.status, json.loads(resp.read().decode("utf-8"))
         finally:
             conn.close()
+
+    def test_feed_refresh_requires_auth_online_mode_and_fixed_destination(self):
+        url = "/api/feed/refresh"
+        with patch.object(feeds, "refresh_feed") as download:
+            self.assertEqual(self._req("POST", url, auth=False, body={})[0], 403)
+            code, response = self._req("POST", url, body={})
+            self.assertEqual(code, 400)
+            self.assertIn("offline", response["error"])
+            self.state.offline = False
+            self.assertEqual(self._req("POST", url, body={"url": "https://example.org"})[0], 404)
+            self.state._feed_running = True
+            self.assertEqual(self._req("POST", url, body={})[0], 409)
+            self.state._feed_running = False
+            download.assert_not_called()
+            download.side_effect = [feeds.FeedError("Unavailable"), {"available": True, "version": "sample"}]
+            self.assertEqual(self._req("POST", url, body={})[0], 400)
+            self.assertFalse(self.state.feed_status()["running"])
+            code, response = self._req("POST", url, body={})
+            self.assertEqual((code, response["version"]), (200, "sample"))
+            download.assert_called_with(self.state.directory)
 
     def test_new_routes_require_auth_and_work_locally(self):
         self.assertEqual(self._req("GET", "/api/feed", auth=False)[0], 403)

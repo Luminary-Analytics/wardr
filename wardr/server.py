@@ -346,6 +346,8 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, self.server.state.update_ai_config(body))
             elif self.path == "/api/ai/triage" and not body:
                 self._json(HTTPStatus.OK, self.server.state.run_ai_triage())
+            elif self.path == "/api/feed/refresh" and not body:
+                self._json(HTTPStatus.OK, self.server.state.refresh_feed())
             elif self.path == "/api/intel/refresh" and not body:
                 self.server.state.start_advisory_refresh()
                 self._json(HTTPStatus.ACCEPTED, {"ok": True})

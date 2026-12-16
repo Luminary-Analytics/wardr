@@ -347,7 +347,12 @@
                   <ul id="intel-list"></ul>
                   <a class="text-link" id="intel-source" target="_blank" rel="noopener noreferrer" hidden>Open CISA catalog <span aria-hidden="true">↗</span></a>
                 </details>
-                <div class="card-bottom"><button class="button button-secondary button-small" type="button" id="intel-button" disabled>Refresh catalog</button></div>
+                <div class="intel-state" id="feed-state">Rapid-Defense Feed</div>
+                <p class="intel-version" id="feed-detail" role="status"></p>
+                <div class="card-bottom">
+                  <button class="button button-secondary button-small" type="button" id="intel-button" disabled>Refresh catalog</button>
+                  <button class="button button-primary button-small" type="button" id="feed-button" disabled>Update defenses</button>
+                </div>
               </article>
             </div>
           </div>

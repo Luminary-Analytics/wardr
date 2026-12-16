@@ -324,8 +324,12 @@ def _enforce_monotonic_freshness(state_dir: Path, verified: dict) -> None:
         new_dt = datetime.fromisoformat(verified["published_at"].replace("Z", "+00:00"))
     except ValueError:
         return
+    if old_dt.tzinfo is None:
+        return
     if new_dt < old_dt:
         raise FeedError("Refused older Rapid-Defense Feed (anti-rollback protection).")
+    if new_dt == old_dt and any(existing.get(key) != verified[key] for key in ("version", "rules", "advisories")):
+        raise FeedError("Conflicting feeds have the same publication time. The existing feed was kept.")
 
 
 def refresh_feed(state_dir: Path, *, public_key_bytes: bytes | None = None) -> dict:
@@ -333,6 +337,8 @@ def refresh_feed(state_dir: Path, *, public_key_bytes: bytes | None = None) -> d
     feed_bytes = _https_get(FEED_PATH, _MAX_FEED_BYTES)
     sig_bytes = _https_get(FEED_SIG_PATH, 64)
     verified = verify_feed_bytes(feed_bytes, sig_bytes, public_key_bytes)
+    if not verified["rules"] and not verified["advisories"]:
+        raise FeedError("The downloaded feed is empty. Any previous feed was kept.")
     _enforce_monotonic_freshness(state_dir, verified)
     try:
         _atomic_save(state_dir, verified)
@@ -341,10 +347,20 @@ def refresh_feed(state_dir: Path, *, public_key_bytes: bytes | None = None) -> d
     return public_feed_status(verified)
 
 
+def cache_revision(state_dir: Path):
+    """Notice atomic feed replacements made by the CLI between monitor polls."""
+    try:
+        info = (Path(state_dir) / _CACHE_FILE).stat()
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
 def _load_cached(state_dir: Path) -> dict | None:
     path = Path(state_dir) / _CACHE_FILE
     try:
-        raw = path.read_bytes()
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_FEED_BYTES + 4097)
         if len(raw) > _MAX_FEED_BYTES + 4096:
             return None
         doc = json.loads(raw)
