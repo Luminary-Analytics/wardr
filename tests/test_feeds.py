@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from wardr import assessment, feeds, hunting
+from wardr.state import WardrState
 
 
 def _keypair():
@@ -148,6 +150,54 @@ class RapidDefenseFeedTests(unittest.TestCase):
             matched = assessment.assess_documents(sbom, feeds.load_feed_advisories(state_dir))
             self.assertEqual(matched["summary"]["matched_findings"], 1)
             self.assertEqual(matched["findings"][0]["advisory_id"], "WARDR-2026-0001")
+
+    def test_failed_refresh_preserves_installed_feed(self):
+        private, public = _keypair()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            def fetch(document, corrupt=False):
+                raw = json.dumps(document).encode()
+                sig = private.sign(raw + b"!" if corrupt else raw)
+                with patch.object(feeds, "_https_get", side_effect=[raw, sig]):
+                    return feeds.refresh_feed(directory, public_key_bytes=public)
+
+            sample = _sample_feed()
+            first = fetch(sample)
+            self.assertEqual(fetch(sample)["version"], first["version"])
+            original = (directory / feeds._CACHE_FILE).read_bytes()
+            for changes, corrupt in (
+                ({"published_at": "2025-11-01T00:00:00Z"}, False),
+                ({"rules": []}, False),
+                ({"published_at": "2026-12-01T00:00:00Z", "rules": [], "advisories": []}, False),
+                ({"published_at": "2026-12-01T00:00:00Z"}, True),
+            ):
+                with self.assertRaises(feeds.FeedError):
+                    fetch({**sample, **changes}, corrupt)
+                self.assertEqual((directory / feeds._CACHE_FILE).read_bytes(), original)
+            with patch.object(feeds, "_https_get", side_effect=feeds.FeedError("HTTP 404")):
+                with self.assertRaises(feeds.FeedError):
+                    feeds.refresh_feed(directory)
+            self.assertEqual((directory / feeds._CACHE_FILE).read_bytes(), original)
+
+    def test_new_feed_rechecks_existing_events_before_next_poll_and_after_restart(self):
+        private, public = _keypair()
+        raw = json.dumps(_sample_feed()).encode()
+        now = datetime.now(timezone.utc).isoformat()
+        monitor = {"last_poll": now, "events": [
+            {"id": "sample", "at": now, "source": "TCP listeners",
+             "title": "New non-loopback TCP listener", "detail": "Example :31337"}
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = WardrState(root, offline=True)
+            self.assertFalse(state.feed_status()["available"])
+            self.assertFalse(state.active_threats(monitor)["alerts"])
+            with patch.object(feeds, "_https_get", side_effect=[raw, private.sign(raw)]):
+                feeds.refresh_feed(root, public_key_bytes=public)
+            for current in (state, WardrState(root, offline=True)):
+                self.assertTrue(current.feed_status()["available"])
+                alerts = current.active_threats(monitor)["alerts"]
+                self.assertEqual(alerts[0]["rule_id"], "feed/emerging-suspicious-listener")
 
     def test_tampered_feed_or_wrong_key_rejected(self):
         private, public_pem = _keypair()

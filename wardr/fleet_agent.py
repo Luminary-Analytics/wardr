@@ -196,6 +196,9 @@ def _execute_allowlisted_command(state_dir: Path, command: dict) -> tuple[bool, 
         index, _ = intel.exploited_index(catalog)
         advs = feeds.load_feed_advisories(state_dir)
         assessed = assessment.assess_documents(inv["sbom"], advs, exploited_ids=index)
+        warning = assessment.coverage_warning(assessed)
+        if warning:
+            return False, {"component_count": inv["component_count"], "message": warning + " Any previous assessment was kept."}
         save_local_json(state_dir / "software-assessment.json", assessed)
         return True, {
             "component_count": inv["component_count"],

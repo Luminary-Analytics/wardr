@@ -303,12 +303,18 @@ def await_update_state(port, token, expected, *, timeout=60):
 
 def seed_state(directory):
     directory.mkdir(mode=0o700)
-    timestamp = "2026-01-01T00:00:00+00:00"
+    # A valid newer local snapshot must survive the switch to an offline-capable wheel.
+    timestamp = "2099-01-01T00:00:00+00:00"
     payloads = {
         "software-assessment.json": {"summary": {}, "inventory": {"name": SENTINEL}, "advisories": {}, "findings": []},
         "cisa-kev.json": {
             "refreshed_at": timestamp, "released_at": timestamp, "catalog_version": SENTINEL,
-            "count": 0, "exploited_ids": [], "advisories": [],
+            "count": 1, "exploited_ids": ["CVE-2099-9999"], "ransomware_ids": [],
+            "advisories": [{
+                "id": "CVE-2099-9999", "title": "Smoke test", "vendor": "Example",
+                "product": "Fixture", "date_added": "2099-01-01", "required_action": "Review",
+                "ransomware": "Unknown",
+            }],
         },
         "exported-report.json": {"host": SENTINEL, "checks": [], "summary": {"passed": 0}},
     }
@@ -545,6 +551,8 @@ def live_smoke(baseline, target, installed_python):
             text=True, timeout=15,
         ).strip()
         assert installed == target, "The installed package metadata did not advance to the production version"
+        subprocess.run([str(python), "-I", str(Path(__file__).with_name("smoke_defense_feed.py")), target],
+                       timeout=180, check=True)
     print(f"Verified live Wardr {current} to {target} through https://{HOST} with preserved local state.")
     print(f"Production wheel SHA-256: {digest}")
 

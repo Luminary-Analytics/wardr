@@ -1126,7 +1126,7 @@ h1, h2, h3 { color: var(--ink); }
 .sensor-mark[data-state="pending"] { background: #e2e8f0; color: #475569; }
 .sensor-state { font-size: .76rem; color: var(--muted); font-weight: 620; }
 
-.intel-card .card-bottom { padding-top: 12px; }
+.intel-card .card-bottom { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
 .intel-state { color: #284b34; font-size: .85rem; font-weight: 670; margin-top: 2px; }
 .intel-state[data-tone="error"] { color: #87382d; }
 .card .intel-version { margin-top: 4px; margin-bottom: 10px; font-size: .8rem; }

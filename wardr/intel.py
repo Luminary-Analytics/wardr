@@ -13,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 CATALOG_URL = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
 FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 _CACHE_FILE = "cisa-kev.json"
+_BUNDLED = Path(__file__).with_name("data") / _CACHE_FILE
 _MAX_FEED_BYTES = 8 * 1024 * 1024
 _MAX_CACHE_BYTES = 250_000
 _RECENT_ADVISORIES = 25
@@ -57,11 +58,10 @@ def _decode_catalog(body):
     try:
         catalog = json.loads(body)
         entries = catalog["vulnerabilities"]
-        if not isinstance(entries, list) or type(catalog["count"]) is not int or catalog["count"] != len(entries):
+        if not isinstance(entries, list) or not entries or type(catalog["count"]) is not int or catalog["count"] != len(entries):
             raise ValueError("Catalog size does not match the count")
         released_at = _field(catalog, "dateReleased", 40)
-        if datetime.fromisoformat(released_at.replace("Z", "+00:00")).tzinfo is None:
-            raise ValueError("Missing time zone for catalog release")
+        _timestamp(released_at)
         revision = _field(catalog, "catalogVersion", 64)
         advisories = []
         seen = set()
@@ -112,18 +112,27 @@ def _status(snapshot=None, detail=None):
     }
 
 
-def advisory_status(state_dir):
-    """Return the saved catalog summary without making a network request."""
+def _timestamp(value):
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing timestamp zone")
+    return stamp
+
+
+def _read_snapshot(path):
+    """Validate shipped and downloaded catalogs with the same constraints."""
     try:
-        with (Path(state_dir) / _CACHE_FILE).open("rb") as stream:
+        with path.open("rb") as stream:
             raw = stream.read(_MAX_CACHE_BYTES + 1)
         if len(raw) > _MAX_CACHE_BYTES:
             raise ValueError("Oversized catalog summary")
         saved = json.loads(raw)
         snapshot = {key: _field(saved, key, 80) for key in ("refreshed_at", "catalog_version", "released_at")}
+        _timestamp(snapshot["released_at"])
+        _timestamp(snapshot["refreshed_at"])
         count = saved["count"]
         advisories = saved["advisories"]
-        if type(count) is not int or count < 0 or not isinstance(advisories, list):
+        if type(count) is not int or count <= 0 or not isinstance(advisories, list):
             raise ValueError("Invalid catalog summary")
         if len(advisories) != min(count, _RECENT_ADVISORIES):
             raise ValueError("Incomplete catalog summary")
@@ -131,6 +140,9 @@ def advisory_status(state_dir):
                   "required_action": 1000, "ransomware": 24}
         snapshot["count"] = count
         snapshot["advisories"] = [{key: _field(row, key, cap) for key, cap in fields.items()} for row in advisories]
+        preview = {row["id"] for row in snapshot["advisories"]}
+        if len(preview) != len(advisories) or not all(_CVE.fullmatch(cve) for cve in preview):
+            raise ValueError("Invalid preview identifiers")
         index = saved.get("exploited_ids")
         if index is not None:
             if not isinstance(index, list) or len(index) != count or not all(
@@ -139,31 +151,62 @@ def advisory_status(state_dir):
             ):
                 raise ValueError("Invalid CISA identifier index")
             ids = set(index)
-            if len(ids) != count or any(row["id"] not in ids for row in snapshot["advisories"]):
+            if len(ids) != count or not preview <= ids:
                 raise ValueError("Invalid CISA identifier index")
             snapshot["exploited_ids"] = index
             if "ransomware_ids" in saved:
                 ransomware = saved["ransomware_ids"]
-                if not isinstance(ransomware, list) or not all(cve in ids for cve in ransomware):
+                if (not isinstance(ransomware, list) or len(ransomware) != len(set(ransomware))
+                        or not set(ransomware) <= ids):
                     raise ValueError("Invalid ransomware index")
                 snapshot["ransomware_ids"] = ransomware
-        return _status(snapshot)
-    except FileNotFoundError:
-        return _status(detail="Refresh to download the latest CISA catalog.")
+        return snapshot
     except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError):
-        return _status(detail="The saved CISA catalog could not be read. Refresh to replace it.")
+        return None
+
+
+def _same_indexes(left, right):
+    return all(left.get(key) == right.get(key) for key in ("exploited_ids", "ransomware_ids"))
+
+
+def advisory_status(state_dir):
+    """Prefer a complete local index at least as recent as the packaged release."""
+    cached = _read_snapshot(Path(state_dir) / _CACHE_FILE)
+    bundled = _read_snapshot(_BUNDLED)
+    if bundled and "exploited_ids" in bundled:
+        ready = cached and "exploited_ids" in cached
+        if ready:
+            local = _timestamp(cached["released_at"])
+            shipped = _timestamp(bundled["released_at"])
+            ready = local > shipped or (local == shipped and _same_indexes(cached, bundled))
+        if not ready:
+            return _status({**bundled, "bundled": True}, "Using the CISA snapshot included with Wardr.")
+    if cached:
+        return _status({**cached, "bundled": False})
+    return _status(detail="No valid CISA catalog is available. Refresh to download it.")
 
 
 def refresh_advisories(state_dir):
     """Download, validate, and atomically save a small local advisory summary."""
     snapshot = _decode_catalog(_download())
+    current = advisory_status(state_dir)
+    if current["available"]:
+        release = _timestamp(snapshot["released_at"])
+        previous = _timestamp(current["released_at"])
+        if release < previous:
+            raise AdvisoryError("CISA returned an older release. Wardr kept the newer catalog.")
+        if release == previous and "ransomware_ids" in current and not _same_indexes(snapshot, current):
+            raise AdvisoryError("Conflicting CVE lists for the same CISA release. Wardr kept the previous catalog.")
+    payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(payload) > _MAX_CACHE_BYTES:
+        raise AdvisoryError("The new CISA summary exceeds the cache limit. Wardr kept the previous catalog.")
     path = Path(state_dir) / _CACHE_FILE
     temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(snapshot, stream, ensure_ascii=False, separators=(",", ":"))
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -175,7 +218,7 @@ def refresh_advisories(state_dir):
                 temporary.unlink(missing_ok=True)
             except OSError:
                 pass
-    return _status(snapshot)
+    return _status({**snapshot, "bundled": False})
 
 
 def public_status(snapshot):

@@ -16,11 +16,11 @@ from . import (
     threat_network, updater, watermarks,
 )
 from .monitor import Monitor
-from .plan import build_plan, html_plan, prioritize_software, text_plan
+from .plan import build_plan, html_plan, prioritize_software, project_tasks, text_plan
 from .release import ReleaseError, verify_release
 from .report import html_report, json_report, report_data, text_report
 from .server import RESTART_DASHBOARD, serve
-from .state import BusyError, WardrState, default_state_dir, host_info, prepare_state_dir, read_software, save_device_scan, save_local_json
+from .state import BusyError, WardrState, default_state_dir, host_info, prepare_state_dir, read_local_json, read_software, save_device_scan, save_local_json
 from .update_session import installation_lock
 
 
@@ -226,10 +226,10 @@ def _collect_plan(directory: Path) -> dict:
     save_device_scan(directory, scan)
     local_exposure = exposure.collect_exposure()
     events = hunting.analyze(Monitor(state_dir=directory).poll(), feed_rules=feeds.load_feed_rules(directory))
-    software = prioritize_software(
-        read_software(directory / "software-assessment.json"), intel.advisory_status(directory),
-    )
-    return build_plan(host_info(), scan, local_exposure, events, software)
+    catalog = intel.advisory_status(directory)
+    software = prioritize_software(read_software(directory / "software-assessment.json"), catalog)
+    projects = project_tasks(read_local_json(directory / "latest-supply-chain.json", 2 * 1024 * 1024), catalog)
+    return build_plan(host_info(), scan, local_exposure, events, software, projects=projects)
 
 
 DESKTOP_RESTART_EXIT_CODE = 75
@@ -383,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.advisories:
                     raise assessment.AssessmentError("Provide --advisories or use --auto with an installed Rapid-Defense Feed.")
                 result = assessment.assess(args.sbom, args.advisories, exploited_ids=index)
+            assessment.require_coverage(result)
             save_local_json(directory / "software-assessment.json", result)
             print(json_report(prioritize_software(result, catalog)), end="")
         elif args.command == "feed":

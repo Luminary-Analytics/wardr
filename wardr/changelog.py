@@ -7,6 +7,28 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.1",
+        "date": "2026-12-16",
+        "title": "Update defenses from the dashboard",
+        "summary": "Get signed detection rules and package advisories without reinstalling Wardr.",
+        "highlights": [
+            {
+                "tag": "New", "title": "Update defenses",
+                "detail": "Open Threat intelligence and choose Update defenses. Wardr verifies the download, "
+                          "checks retained events and keeps the rules available offline. Rescan software to check versions.",
+            },
+            {
+                "tag": "New", "title": "Ransomware and security control warnings",
+                "detail": "Review unusual file changes and weakened security controls in Events and Defense.",
+            },
+            {
+                "tag": "Improved", "title": "Clearer shield and patch priorities",
+                "detail": "Incomplete checks and pending restarts stay visible. An offline CISA catalog helps "
+                          "prioritize known exploitation. Review affected Vite projects in Defense.",
+            },
+        ],
+    },
+    {
         "version": "0.5.0",
         "date": "2026-12-08",
         "title": "Machine Guard: Intruder Watch, Hidden Scripts, Watermark Inspector & Outbound Packet Guard",
