@@ -30,6 +30,11 @@ jobs:
           python -m build
           python -m pip install dist/*.whl
           wardr --help
+      - name: Verify signed live defense feed through an offline restart
+        shell: bash
+        run: |
+          target=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          python -I tests/smoke_defense_feed.py "$target"
       - run: python -m unittest discover -s tests -v
       - name: Native collectors and report exports
         shell: bash

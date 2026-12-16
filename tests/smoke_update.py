@@ -545,6 +545,8 @@ def live_smoke(baseline, target, installed_python):
             text=True, timeout=15,
         ).strip()
         assert installed == target, "The installed package metadata did not advance to the production version"
+        subprocess.run([str(python), "-I", str(Path(__file__).with_name("smoke_defense_feed.py")), target],
+                       timeout=180, check=True)
     print(f"Verified live Wardr {current} to {target} through https://{HOST} with preserved local state.")
     print(f"Production wheel SHA-256: {digest}")
 
