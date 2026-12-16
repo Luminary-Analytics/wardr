@@ -93,3 +93,23 @@ sh packaging/macos/build.sh dist/native-payload 0.2.1 dist
 
 Open the disk image and drag Wardr to Applications. The application provisions
 its private runtime on first launch.
+
+### Refresh the offline CISA catalog before a release
+
+From the repository root, run the following commands in the development environment.
+
+```sh
+python -m scripts.refresh_kev_snapshot
+python -m unittest tests.test_advisory_updates
+git diff -- wardr/data/cisa-kev.json
+```
+
+Review the release timestamp, count, newly listed products and any removed
+identifiers against [CISA's public KEV data](https://github.com/cisagov/kev-data)
+(CC0). Commit the reviewed snapshot before building the wheel. The helper uses
+Wardr's HTTPS downloader and validates the summary before replacing the file.
+It records CISA's release time for reproducible offline builds. The wheel
+contains all CVE identifiers, ransomware indicators and the latest 25 summaries.
+This file is independent of the signed Rapid-Defense Feed. Updating the index
+reprioritizes existing matches. New package rules require separate review
+against vendor advisories and tests at each affected and fixed boundary.

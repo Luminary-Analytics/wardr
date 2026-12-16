@@ -762,7 +762,7 @@ function showPosture(data) {
     verdict.push("High-priority activity detected. Review the alerts and their timestamps.");
   }
   if (posture.kev_matches) {
-    verdict.push(plural(posture.kev_matches, "CISA KEV match", "CISA KEV matches") + " in the last software assessment.");
+    verdict.push(plural(posture.kev_matches, "CISA KEV match", "CISA KEV matches") + " in saved software or project records.");
   }
   if (posture.failed > 0) {
     const fixText = posture.fixable > 0 ? " (" + plural(posture.fixable, "automatic fix") + " ready)" : "";
@@ -876,7 +876,7 @@ function showThreats(threats, monitor, monitoringGap) {
     setText("threat-pill", "Review needed");
   } else if (threats?.kev_matches) {
     setText("threat-headline", "Review known exploited vulnerabilities");
-    setText("threat-subtitle", "Check the inventory matches in Defense → Software." + (monitoringGap ? " " + monitoringGap : ""));
+    setText("threat-subtitle", "Review software and project matches in Defense → Plan." + (monitoringGap ? " " + monitoringGap : ""));
     setText("threat-pill", "Patch review");
   } else if (monitoringGap) {
     setText("threat-headline", "Limited monitoring coverage");
@@ -1186,22 +1186,26 @@ function showMonitoring(monitor, scan) {
 
 function showIntel(intel) {
   const date = humanDate(intel.refreshed_at);
-  const label = state.data?.offline ? (intel.available
-    ? "Offline mode uses the downloaded catalog." : "No downloaded catalog is available in offline mode.")
-    : intel.state === "running" ? "Fetching the CISA catalog…"
+  const label = intel.state === "running" ? "Fetching the CISA catalog…"
     : intel.error || (intel.available && Number.isInteger(intel.count) ? plural(intel.count, "known exploited advisory", "known exploited advisories")
       : intel.detail || "Catalog not downloaded");
   setText("intel-state", label);
-  element("intel-state").dataset.tone = intel.error ? "error" : "ok";
+  const age = Date.now() - Date.parse(intel.refreshed_at);
+  const stale = intel.available && (!Number.isFinite(age) || age < 0 || age > 7 * 86400000);
+  element("intel-state").dataset.tone = intel.error || stale || !intel.available ? "error" : "ok";
   element("intel-version").hidden = !date;
-  setText("intel-version", date ? "Refreshed " + date : "");
-  const advisories = (intel.advisories || []).slice(0, 5);
+  const origin = intel.bundled ? "Included with Wardr" : "Downloaded";
+  setText("intel-version", date ? (state.data?.offline ? "Offline · " : "") + origin
+    + " · CISA " + intel.catalog_version + (intel.bundled ? "" : " · Checked " + date)
+    + (stale ? " · Refresh when online to check for new listings." : "") : "");
+  const advisories = (intel.advisories || []).slice(0, 25);
   element("intel-advisories").hidden = advisories.length === 0;
   setText("intel-scope", intel.scope || "Public advisories for review.");
   replaceWhenChanged("intel-list", advisories, () => {
     element("intel-list").replaceChildren(...advisories.map((advisory) => {
       const item = make("li");
-      item.append(make("strong", null, advisory.id), " " + advisory.title);
+      item.append(make("strong", null, advisory.id), " " + advisory.title + " · Added " + advisory.date_added
+        + (advisory.ransomware === "Known" ? " · Used in ransomware campaigns" : ""));
       return item;
     }));
   });
@@ -1618,7 +1622,7 @@ function renderVisualReportModal(data) {
   tBar.dataset.threatState = monitoringGap || (threatStatus === "clear" && posture.kev_matches) ? "warning" : threatStatus;
   setText("vrep-threat-title", monitoringGap ? "Limited monitoring coverage"
     : threats.count ? plural(threats.count, threatStatus === "warning" ? "suspicious pattern" : "active threat") + " detected"
-    : posture.kev_matches ? "Review known exploited vulnerabilities in the software inventory"
+    : posture.kev_matches ? "Review known exploited vulnerabilities in software and projects"
     : "No active threats detected");
   const cadence = monitor.running && monitor.interval
     ? "Continuous radar sweeping every " + Math.round(monitor.interval) + "s" + (monitor.poll_count ? " · Sweep #" + numberFormat.format(monitor.poll_count) : "")
@@ -3370,9 +3374,9 @@ function renderSoftware(software) {
   const result = software.result;
   const checked = humanDate(result?.assessed_at);
   const catalog = {
-    full: "Prioritized using the cached CISA catalog.",
+    full: "Prioritized using the local CISA catalog.",
     recent_only: "Prioritization covers only the recent entries in the cached CISA catalog.",
-    unavailable: "CISA prioritization requires a downloaded catalog.",
+    unavailable: "Refresh the CISA catalog to prioritize known exploitation.",
   };
   setText("software-status", software.running ? "Matching the supplied software versions…" : checked
     ? "Assessed " + checked + ". " + (catalog[software.catalog_coverage] || "") : "An assessment covers the supplied files.");
@@ -3388,7 +3392,7 @@ function renderSoftware(software) {
   if (result) {
     const notes = [
       result.scope,
-      result.kev?.stale && "Refresh the CISA catalog. Wardr could not verify a download within the past seven days.",
+      result.kev?.stale && "Refresh the CISA catalog. The local copy may be out of date.",
       result.kev && !result.kev.ransomware_index_complete && "Refresh the catalog for full ransomware campaign coverage.",
       totals.omitted_findings && "CISA counts cover retained matches only. Reassess after refreshing the catalog.",
       plural(result.advisories.input_records, "advisory record") + " supplied · "
@@ -3616,7 +3620,8 @@ async function autoScanSoftware() {
     await refreshDefense(true);
     const inv = result.inventory || {};
     defenseNotice("Auto-discovered " + plural(inv.component_count || 0, "installed package")
-      + " (" + (inv.sources?.join(", ") || "local") + ").");
+      + " (" + (inv.sources?.join(", ") || "local") + ")."
+      + (result.warning ? " " + result.warning : ""), Boolean(result.warning));
   } catch (error) {
     defenseNotice(errorText(error, "Wardr could not auto-scan installed software."), true);
   } finally {
@@ -3715,7 +3720,7 @@ function renderSupplyChain(sc) {
     setText("supply-chain-status", "Scanned " + checked + " (" + result.duration_ms + " ms) across "
       + (result.roots?.join(", ") || "local folders") + phpNote + ".");
   } else {
-    setText("supply-chain-status", "Click “Scan Local Repos & Packages” to check for compromised npm packages, malicious postinstall hooks, React2Shell, PHP2Shell & Log4Shell.");
+    setText("supply-chain-status", "Click “Scan Local Repos & Packages” to check for affected Vite versions, compromised packages and other known risks.");
   }
 
   metricList("supply-chain-counts", result ? [
@@ -3734,14 +3739,14 @@ function renderSupplyChain(sc) {
       return;
     }
     if (!findings.length) {
-      target.replaceChildren(make("p", "empty", "Clean — 0 compromised npm packages, malicious postinstall hooks, React2Shell, PHP2Shell, or Log4Shell exposures detected across "
+      target.replaceChildren(make("p", "empty", "No matching signatures found across "
         + numberFormat.format(result.packages_checked || 0) + " checked packages."));
       return;
     }
     target.replaceChildren(...findings.map((item) => defenseFinding(
       item,
       item.title,
-      item.location + " · " + (item.cve || "Supply Chain") + (item.mitre ? " · " + item.mitre : ""),
+      (item.retained ? "Previously found · Rescan this file · " : "") + item.location + " · " + (item.cve || "Supply Chain") + (item.mitre ? " · " + item.mitre : ""),
       [capitalized(item.severity), item.severity],
       [
         detailBlock("What Wardr found", item.plain_summary),
@@ -3767,7 +3772,7 @@ async function runSupplyChainScan() {
     await refreshDefense(true);
     const msg = result.total_findings > 0
       ? "Supply-chain scan found " + plural(result.total_findings, "compromised package or exploit risk") + "."
-      : "Supply-chain scan clean — checked " + plural(result.packages_checked || 0, "package")
+      : "No matching signatures · Checked " + plural(result.packages_checked || 0, "package")
         + " across " + plural(result.manifests_scanned || 0, "manifest") + ".";
     defenseNotice(msg, result.total_findings > 0);
     showToast(msg, result.total_findings > 0 ? "warn" : "ok");

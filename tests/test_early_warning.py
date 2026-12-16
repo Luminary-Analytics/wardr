@@ -173,7 +173,7 @@ class PriorityTests(LocalTest):
                     "vulnerabilityName": "Example", "vendorProject": "Test", "product": "Package",
                     "requiredAction": "Update", "knownRansomwareCampaignUse": "Known" if i == 0 else "Unknown"}
                    for i in range(26)]
-        catalog = {"dateReleased": "2026-01-27T00:00:00Z", "catalogVersion": "example", "count": 26,
+        catalog = {"dateReleased": "2099-01-27T00:00:00Z", "catalogVersion": "example", "count": 26,
                    "vulnerabilities": entries}
         with patch.object(intel, "_download", return_value=json.dumps(catalog).encode()):
             intel.refresh_advisories(self.store)

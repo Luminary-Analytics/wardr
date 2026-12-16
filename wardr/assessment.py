@@ -575,6 +575,25 @@ def _result(identifier, advisory, aliases, component, ecosystem, outcome, score,
     }
 
 
+def coverage_warning(result):
+    """An assessment without comparable evidence cannot clear existing warnings."""
+    if result["advisories"]["records"] <= result["advisories"]["withdrawn"]:
+        return "No OSV/feed advisories loaded for comparison. Load current OSV records or a signed feed."
+    if not result["inventory"]["identified_packages"]:
+        return "No versioned packages identified. Check the software inventory."
+    if not result["summary"]["packages_with_advisory_entries"]:
+        return "No advisory covered this inventory. Check the inventory and advisory sources."
+    if result["summary"]["coverage_gaps"] and not result["summary"]["matched_findings"]:
+        return "Some advisory versions could not be compared. Check the reported versions and ranges."
+    return None
+
+
+def require_coverage(result):
+    warning = coverage_warning(result)
+    if warning:
+        raise AssessmentError(warning + " Any previous assessment was kept.")
+
+
 def assess_documents(sbom: dict, advisories: dict | list, *, exploited_ids: Collection[str] = ()) -> dict:
     """Evaluate imported documents locally. The input inventory is never transmitted."""
     inventory_index, inventory = _inventory(sbom)

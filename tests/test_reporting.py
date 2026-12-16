@@ -117,6 +117,8 @@ class Phase1DashboardEndpointsTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("inventory", inv)
         self.assertGreaterEqual(inv["inventory"]["component_count"], 1)
+        self.assertIsNone(inv["assessment"])
+        self.assertIn("No OSV/feed", inv["warning"])
 
 
 if __name__ == "__main__":

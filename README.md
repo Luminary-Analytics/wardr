@@ -240,6 +240,20 @@ offers a manual refresh when online or an opt-in six-hour schedule via
 `wardr serve --auto-advisories`. Wardr sends no local inventory or event data in
 that request. [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
 
+New installations include a [CISA KEV snapshot](https://github.com/cisagov/kev-data)
+for offline use. **Threat intelligence** shows the source, release and up to
+25 recent listings. Wardr uses the full identifier index for prioritization.
+A listing means CISA has evidence of exploitation somewhere. You still need
+a version match and deployment review to understand your own risk.
+
+The catalog does not supply package version ranges. Use **Defense → Software**
+to import a CycloneDX inventory and OSV advisories. Automatic comparison
+needs a signed Rapid-Defense Feed or additional OSV files with
+`wardr assess --auto --advisories advisories.json`. If an inventory has no
+comparable packages or usable advisories, Wardr keeps the previous assessment
+and reports the coverage gap. Review the assessment date and scope before
+acting. Each successful assessment replaces the previous inventory.
+
 ## Early warnings and patch priorities
 
 Open **Events** for source coverage and **Defense → Plan** for investigation
@@ -262,6 +276,15 @@ disconnect a server, stop processes or change files in watched folders.
   use first among software fixes, followed by other known exploited matches.
   Refreshes reprioritize retained findings. Reassess if results were truncated
   or software has changed.
+- **Project dependencies**. Under **Defense**, choose **Scan Local Repos &
+  Packages**. Wardr compares exact, stable Vite and Vite Plus versions to the
+  [vendor advisory for CVE-2026-140097](https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7).
+  It checks npm manifests, package locks and shrinkwrap files. A range alone
+  cannot identify the installed version. Review affected development servers,
+  update dependencies, refresh the lockfile and rescan the same folder.
+  The shield and **Defense → Plan** retain the last affected records across
+  restarts and scans of unrelated folders. A changed manifest alone cannot
+  prove that a running server has been patched.
 
 ### Choose folders on a server
 

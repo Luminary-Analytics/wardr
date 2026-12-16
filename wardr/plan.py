@@ -5,6 +5,7 @@ from html import escape
 
 from .intel import exploited_index
 from .report import REPORT_CSS, parse_evidence_time
+from .supply_chain import project_findings
 
 
 _SEVERITY_RANK = {name: rank for rank, name in enumerate(("critical", "high", "medium", "low", "unknown"))}
@@ -132,13 +133,41 @@ def _endpoint(listener):
     return f"{listener['protocol'].upper()} {address}:{listener['port']}"
 
 
-def build_plan(host, scan, exposure, hunting, software):
+def project_tasks(scan, catalog):
+    rows = project_findings(scan)
+    if not rows:
+        return []
+    index, _ = exploited_index(catalog)
+    tasks = []
+    for row in rows:
+        listed = row["cve"] in index
+        rationale = "The project records a version in the vendor’s affected range."
+        if listed:
+            rationale += " CISA lists this vulnerability as exploited in the wild."
+        if row.get("retained"):
+            rationale += " The latest scan could not verify this version. Check the original project and its lockfile."
+        task = _task(
+            "project/" + row["id"], "Project dependencies", "urgent", rationale,
+            row["title"], [row["cve"], row["location"]], [row["remediation"]],
+            "Verify the installed dependency tree and rescan the same project in Supply Chain.",
+        )
+        task.update(
+            severity="critical", known_exploited=listed,
+            ransomware_use=row["cve"] in catalog.get("ransomware_ids", ()),
+            source_url="https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7",
+        )
+        tasks.append(task)
+    return tasks
+
+
+def build_plan(host, scan, exposure, hunting, software, *, projects=()):
     checks = scan["checks"] if scan else ()
     alerts = hunting.get("alerts", ())
     listeners = exposure.get("listeners", ()) if exposure else ()
     non_loopback = [row for row in listeners if row["scope"] in ("wildcard", "interface")]
     tasks = [_posture_task(item) for item in checks if item["status"] in ("fail", "unknown")]
     tasks.extend(_alert_task(item) for item in alerts)
+    tasks.extend(projects)
     if software is not None:
         tasks.extend(_advisory_task(item) for item in software["findings"])
     if non_loopback:

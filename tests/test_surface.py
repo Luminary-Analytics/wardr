@@ -93,6 +93,8 @@ class SurfaceAndBaselineDriftTests(unittest.TestCase):
             self.assertEqual(steps["surface"]["status"], "warn")
             self.assertIn("2 risky exposed", steps["surface"]["detail"])
             self.assertIn("No OSV/feed advisories loaded", steps["inventory"]["detail"])
+            self.assertEqual(steps["inventory"]["status"], "warn")
+            self.assertIsNone(modules["package_findings"])
 
     def test_service_templates_generate_hardened_configs(self):
         systemd = service.render_template("systemd", state_dir="/var/lib/wardr", interval=15)

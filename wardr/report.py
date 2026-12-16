@@ -245,9 +245,9 @@ def assess_posture(
         level, label = "red", "Inventory risk"
         headline = "Known exploited vulnerabilities need review"
         summary = (
-            f"The last software assessment has {kev_matches} CISA KEV "
+            f"Software and project records show {kev_matches} CISA KEV "
             f"{'match' if kev_matches == 1 else 'matches'}. Confirm the affected versions "
-            "in Defense → Software, patch deployed copies and reassess."
+            "in Defense → Plan, patch affected copies and rescan."
         )
     elif by_severity["critical"] or by_severity["high"]:
         level, label = "red", "At risk"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -167,8 +168,56 @@ def _is_php_cve_2024_4577_vulnerable(ver: tuple[int, int, int]) -> bool:
     return False
 
 
+# Stable affected ranges from GHSA-p4f5-76q4-ffq7, inclusive at both ends.
+_VITE_RANGES = {
+    "vite": (
+        ((4, 0, 0), (6, 4, 5), "6.4.6"),
+        ((7, 0, 0), (7, 3, 7), "7.3.8"),
+        ((8, 0, 0), (8, 1, 6), "8.1.7"),
+        ((8, 2, 0), (8, 2, 4), "8.2.5"),
+        ((8, 3, 0), (8, 3, 6), "8.3.7"),
+    ),
+    "vite-plus": (((0, 0, 0), (1, 5, 0), "1.5.1"),),
+}
+_STABLE = re.compile(
+    r"v?(0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})"
+    r"(?:[+][0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?"
+)
+
+
+def _check_vite(name, raw_version, location, findings, seen):
+    # A dependency range alone says nothing about the resolved patch level.
+    match = _STABLE.fullmatch(raw_version.strip())
+    if not match:
+        seen.add(("unresolved", name, location))
+        return
+    version = tuple(map(int, match.groups()))
+    fixed = next((fix for low, high, fix in _VITE_RANGES[name] if low <= version <= high), None)
+    if not fixed:
+        return
+    label = ".".join(match.groups())
+    key = ("vite", f"{name}@{label}", location)
+    if key in seen:
+        return
+    seen.add(key)
+    suffix = hashlib.sha256(location.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    findings.append({
+        "id": f"vite-{name}-{label}-{suffix}",
+        "kind": "vite_dev_server", "severity": "critical",
+        "title": f"Update {name}@{label} before running the development server",
+        "package": name, "version": label, "location": location, "cve": "CVE-2026-140097",
+        "plain_summary": "This file records an affected version. Check which development servers use it. "
+                         "A package record alone cannot establish exposure or compromise.",
+        "remediation": f"Stop affected development servers. Upgrade {name} to {fixed} or a newer patched "
+                       "release. Refresh the lockfile, reinstall dependencies and rescan before restarting.",
+    })
+
+
 def _evaluate_npm_package(name: str, raw_version: str, location: str, findings: list[dict], seen: set[tuple[str, str, str]]) -> None:
     clean_name = name.strip()
+    if clean_name in _VITE_RANGES:
+        _check_vite(clean_name, raw_version, location, findings, seen)
+        return
     ver_tuple = _parse_semver(raw_version)
     exact_ver = f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}" if ver_tuple else str(raw_version or "").lstrip("^~>=< ")
 
@@ -261,6 +310,7 @@ def _scan_package_json(path: Path, findings: list[dict], seen: set[tuple[str, st
     if not isinstance(doc, dict):
         return 0
     loc = _tilde(path)
+    seen.add(("manifest", "npm", loc))
     pkg_count = 0
     for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
         deps = doc.get(section)
@@ -310,11 +360,14 @@ def _scan_package_lock(path: Path, findings: list[dict], seen: set[tuple[str, st
     if not isinstance(doc, dict):
         return 0
     loc = _tilde(path)
+    if isinstance(doc.get("packages"), dict) or isinstance(doc.get("dependencies"), dict):
+        seen.add(("manifest", "npm", loc))
     count = 0
     packages = doc.get("packages")
     if isinstance(packages, dict):
         for pkg_path, meta in packages.items():
-            if not isinstance(meta, dict):
+            # The root describes the project itself, even if its name matches a dependency.
+            if not pkg_path or not isinstance(meta, dict):
                 continue
             ver = meta.get("version")
             if not isinstance(ver, str):
@@ -466,7 +519,17 @@ def default_scan_roots() -> list[Path]:
     return roots
 
 
-def scan_supply_chain(roots: list[Path] | None = None) -> dict:
+def project_findings(scan):
+    """Use only reviewed, exact-version findings in the shield and plan."""
+    if not isinstance(scan, dict) or not isinstance(scan.get("findings"), list):
+        return []
+    required = ("id", "package", "location", "version", "title", "remediation")
+    return [row for row in scan["findings"] if isinstance(row, dict)
+            and row.get("kind") == "vite_dev_server" and row.get("cve") == "CVE-2026-140097"
+            and all(isinstance(row.get(key), str) for key in required)]
+
+
+def scan_supply_chain(roots: list[Path] | None = None, *, previous=None) -> dict:
     """Scan local repositories, lockfiles, and runtimes for compromised packages and critical RCEs."""
     started = time.monotonic()
     target_roots = [Path(p).expanduser().resolve() for p in roots] if roots else default_scan_roots()
@@ -502,7 +565,7 @@ def scan_supply_chain(roots: list[Path] | None = None) -> dict:
                 if fname == "package.json":
                     manifests_scanned += 1
                     packages_checked += _scan_package_json(fpath, findings, seen)
-                elif fname == "package-lock.json":
+                elif fname in ("package-lock.json", "npm-shrinkwrap.json"):
                     manifests_scanned += 1
                     packages_checked += _scan_package_lock(fpath, findings, seen)
                 elif fname in ("pom.xml", "build.gradle", "build.gradle.kts"):
@@ -529,14 +592,23 @@ def scan_supply_chain(roots: list[Path] | None = None) -> dict:
                             meta = json.loads(text)
                             if isinstance(meta, dict) and isinstance(meta.get("name"), str) and isinstance(meta.get("version"), str):
                                 packages_checked += 1
+                                seen.add(("manifest", "npm", _tilde(pkg_json)))
                                 _evaluate_npm_package(meta["name"], meta["version"], _tilde(pkg_json), findings, seen)
                         except ValueError:
                             pass
         except OSError:
             pass
 
+    # Scanning another folder or skipping an unreadable file cannot verify a fix.
+    for row in project_findings(previous):
+        if (("manifest", "npm", row["location"]) not in seen
+                or ("unresolved", row["package"], row["location"]) in seen):
+            key = ("vite", f"{row['package']}@{row['version']}", row["location"])
+            if key not in seen:
+                findings.append({**row, "retained": True})
+
     sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    findings.sort(key=lambda f: (sev_rank.get(f["severity"], 4), f["title"]))
+    findings.sort(key=lambda f: (f["kind"] != "vite_dev_server", sev_rank.get(f["severity"], 4), f["title"]))
     critical = sum(1 for f in findings if f["severity"] == "critical")
     high = sum(1 for f in findings if f["severity"] == "high")
 
@@ -548,7 +620,7 @@ def scan_supply_chain(roots: list[Path] | None = None) -> dict:
         "manifests_scanned": manifests_scanned,
         "packages_checked": packages_checked,
         "php_runtime": php_runtime,
-        "signatures_count": len(COMPROMISED_NPM_PACKAGES) + 5,
+        "signatures_count": len(COMPROMISED_NPM_PACKAGES) + 6,
         "status": "exposed" if (critical or high) else ("warning" if findings else "clean"),
         "critical_count": critical,
         "high_count": high,

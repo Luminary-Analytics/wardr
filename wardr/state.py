@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import account, actions, ai_tiers, assessment, changelog, checks, egress, exposure, feeds, fim, guardian, hunting, intel, inventory, legal, local_ai, pentest, remediation, reporting, supply_chain, surface, watermarks
 from .monitor import Monitor
-from .plan import build_plan, prioritize_software
+from .plan import build_plan, prioritize_software, project_tasks
 from .report import SEVERITIES, assess_posture, check_with_current_evidence, monitoring_coverage_gap, parse_evidence_time
 
 _REAL_CHECKS_SCAN = checks.scan
@@ -310,7 +310,8 @@ class WardrState:
         with self._lock:
             # A catalog refresh or new inventory can change risk between monitor polls.
             software, catalog = self._software, self._advisories
-            cache_key += (software, catalog)
+            project_scan = self._supply_chain
+            cache_key += (software, catalog, project_scan)
             if self._threats_cache is not None and self._threats_cache_key == cache_key:
                 return dict(self._threats_cache)
         prioritized = prioritize_software(software, catalog)
@@ -330,7 +331,8 @@ class WardrState:
         sources_active = sum(1 for item in coverage if item.get("available") is True)
         result = {
             "status": threat_status,
-            "kev_matches": prioritized["summary"]["known_exploited_findings"] if prioritized else 0,
+            "kev_matches": (prioritized["summary"]["known_exploited_findings"] if prioritized else 0)
+                           + sum(row["known_exploited"] for row in project_tasks(project_scan, catalog)),
             "count": len(alerts),
             "critical_count": critical_count,
             "high_count": high_count,
@@ -797,7 +799,7 @@ class WardrState:
             self._supply_chain_running = True
             self._supply_chain_error = None
         try:
-            result = supply_chain.scan_supply_chain(roots=roots)
+            result = supply_chain.scan_supply_chain(roots=roots, previous=self._supply_chain)
             with self._lock:
                 self._supply_chain = result
             try:
@@ -887,7 +889,8 @@ class WardrState:
             },
             "feed": feeds.feed_status(self.directory),
             "remediation_history": remediation.list_history(self.directory),
-            "plan": build_plan(self.host, scan, local_exposure, hunting_result, prioritized),
+            "plan": build_plan(self.host, scan, local_exposure, hunting_result, prioritized,
+                               projects=project_tasks(sc_payload["result"], catalog)),
         }
 
     def start_pentest(self, test_ids: list[str] | None = None) -> dict:
@@ -1202,6 +1205,7 @@ class WardrState:
             index, _ = intel.exploited_index(self._advisories)
         try:
             result = assessment.assess_documents(sbom, advisories, exploited_ids=index)
+            assessment.require_coverage(result)
             save_local_json(self.software_path, result)
             with self._lock:
                 self._software = result
@@ -1500,19 +1504,21 @@ class WardrState:
                     with self._lock:
                         index, _ = intel.exploited_index(self._advisories)
                     sw_result = assessment.assess_documents(collected["sbom"], feed_advisories, exploited_ids=index)
-                    save_local_json(self.software_path, sw_result)
-                    with self._lock:
-                        self._software = sw_result
+                    warning = assessment.coverage_warning(sw_result)
+                    if not warning:
+                        save_local_json(self.software_path, sw_result)
+                        with self._lock:
+                            self._software = sw_result
                     pkg_count = collected.get("component_count", 0)
                     matched = sw_result.get("summary", {}).get("matched_findings", 0)
                     modules["packages_discovered"] = pkg_count
-                    modules["package_findings"] = matched
+                    modules["package_findings"] = None if warning else matched
                     modules["feed_advisories_loaded"] = len(feed_advisories)
-                    if not feed_advisories:
+                    if warning:
                         self._update_scan_step(
                             "inventory",
-                            "done",
-                            f"Cataloged {pkg_count} packages · No OSV/feed advisories loaded yet",
+                            "warn",
+                            f"Cataloged {pkg_count} packages · {warning} Any previous assessment was kept.",
                         )
                     else:
                         self._update_scan_step(
@@ -1768,10 +1774,12 @@ class WardrState:
                 feed_advisories,
                 exploited_ids=index,
             )
-            save_local_json(self.software_path, result)
-            with self._lock:
-                self._software = result
-                catalog = self._advisories
+            warning = assessment.coverage_warning(result)
+            if not warning:
+                save_local_json(self.software_path, result)
+                with self._lock:
+                    self._software = result
+                    catalog = self._advisories
             return {
                 "inventory": {
                     "collected_at": collected["collected_at"],
@@ -1780,7 +1788,8 @@ class WardrState:
                     "sources": collected["sources"],
                     "feed_advisories_used": len(feed_advisories),
                 },
-                "assessment": prioritize_software(result, catalog),
+                "assessment": None if warning else prioritize_software(result, catalog),
+                "warning": warning + " Any previous assessment was kept." if warning else None,
             }
         finally:
             with self._lock:

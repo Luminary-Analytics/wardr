@@ -32,7 +32,7 @@ def inventory(version):
 
 
 def seed(store):
-    catalog = {"count": 1, "dateReleased": "2026-01-02T00:00:00Z", "catalogVersion": "fixture",
+    catalog = {"count": 1, "dateReleased": "2099-01-02T00:00:00Z", "catalogVersion": "fixture",
                "vulnerabilities": [{"cveID": "CVE-2099-9999", "dateAdded": "2026-01-01",
                                     "vulnerabilityName": "Test", "vendorProject": "Test", "product": "Test",
                                     "requiredAction": "Update", "knownRansomwareCampaignUse": "Known"}]}

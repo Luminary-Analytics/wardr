@@ -30,4 +30,4 @@ packages = ["wardr"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-wardr = ["static/*", "keys/release.pem"]
+wardr = ["static/*", "keys/release.pem", "data/cisa-kev.json"]
