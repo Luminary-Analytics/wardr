@@ -298,7 +298,17 @@ class WardrState:
         self._guard = saved_guard if isinstance(saved_guard, dict) and isinstance(saved_guard.get("pillars"), list) else None
         ui_state = read_local_json(self.ui_state_path, 32 * 1024) or {}
         self._last_seen_version = ui_state.get("last_seen_version") if isinstance(ui_state.get("last_seen_version"), str) else None
-        self._advisories = intel.advisory_status(directory)
+        self._catalog_revision = feeds.cache_revision(directory)
+        self._catalog = intel.advisory_status(directory)
+
+    @property
+    def _advisories(self):
+        # Callers already hold the state lock. Reload only when an atomic feed swap occurred.
+        revision = feeds.cache_revision(self.directory)
+        if revision != self._catalog_revision:
+            self._catalog = intel.advisory_status(self.directory)
+            self._catalog_revision = revision
+        return self._catalog
 
     def active_threats(self, monitoring_status: dict | None = None) -> dict:
         monitor_snapshot = monitoring_status if monitoring_status is not None else self.monitor.status()
@@ -1845,9 +1855,10 @@ class WardrState:
     def _run_advisory_refresh(self) -> None:
         error = None
         try:
-            updated = intel.refresh_advisories(self.directory)
+            intel.refresh_advisories(self.directory)
             with self._lock:
-                self._advisories = updated
+                self._catalog_revision = feeds.cache_revision(self.directory)
+                self._catalog = intel.advisory_status(self.directory)
         except intel.AdvisoryError as exc:
             error = str(exc)
         except Exception:

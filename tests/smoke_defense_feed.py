@@ -26,7 +26,7 @@ SIGNALS = (
     ("linux-ssh-high-volume-failures", "Linux SSH journal", "SSH authentication failed", "", 30),
 )
 PACKAGES = ("npm/vite@8.3.6", "npm/vite-plus@1.5.0", "pypi/langflow@1.2.9",
-            "pypi/langflow-base@0.2.9", "pypi/litellm@1.82.8")
+            "pypi/langflow-base@0.2.9", "pypi/litellm@1.82.8", "npm/next@14.2.24")
 
 
 def request(server, path, payload=None, expected=200):
@@ -72,7 +72,7 @@ def exercise(store, offline):
                         break
                     assert time.monotonic() < deadline, "Background update did not complete"
                     time.sleep(0.1)
-                assert refreshed["next_check_at"]
+                assert refreshed["next_check_at"] and refreshed["project_zero_count"] > 0
                 assert refreshed["available"] and refreshed["rule_count"] >= len(SIGNALS)
                 assert refreshed["advisory_count"] >= 3
                 result = request(server, "/api/software/assess", {
@@ -80,7 +80,10 @@ def exercise(store, offline):
                              "components": [{"purl": "pkg:" + pkg} for pkg in PACKAGES]},
                     "advisories": feeds.load_feed_advisories(store),
                 })
-                assert result["summary"]["matched_findings"] == len(PACKAGES)
+                matches = {item["purl"] for item in result["findings"]}
+                assert all("pkg:" + name in matches for name in PACKAGES)
+                assert any("CVE-2025-29927" in item["aliases"] and item["known_exploited"]
+                           for item in result["findings"]), "CISA listing did not reach package assessment"
             else:
                 error = request(server, "/api/feed/refresh", {}, expected=400)
                 assert "offline" in error["error"]
@@ -115,7 +118,7 @@ def main():
                                           sys.argv[1], folder], timeout=90)
         assert json.loads(output) == live, "Feed, alerts or matches changed across restart"
         print(f"{platform.system()} {platform.machine()} Wardr {sys.argv[1]} automatically verified signed getwardr.com "
-              f"feed {live['feed']['version']}, all three feed alerts, five package records and red shield "
+              f"feed {live['feed']['version']}, all three feed alerts, six package records and red shield "
               "across an offline process restart.")
 
 

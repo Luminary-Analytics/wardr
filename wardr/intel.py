@@ -126,7 +126,13 @@ def _read_snapshot(path):
             raw = stream.read(_MAX_CACHE_BYTES + 1)
         if len(raw) > _MAX_CACHE_BYTES:
             raise ValueError("Oversized catalog summary")
-        saved = json.loads(raw)
+        return _validate_snapshot(json.loads(raw))
+    except (OSError, RecursionError, ValueError):
+        return None
+
+
+def _validate_snapshot(saved):
+    try:
         snapshot = {key: _field(saved, key, 80) for key in ("refreshed_at", "catalog_version", "released_at")}
         _timestamp(snapshot["released_at"])
         _timestamp(snapshot["refreshed_at"])
@@ -169,7 +175,7 @@ def _same_indexes(left, right):
     return all(left.get(key) == right.get(key) for key in ("exploited_ids", "ransomware_ids"))
 
 
-def advisory_status(state_dir):
+def _local_status(state_dir):
     """Prefer a complete local index at least as recent as the packaged release."""
     cached = _read_snapshot(Path(state_dir) / _CACHE_FILE)
     bundled = _read_snapshot(_BUNDLED)
@@ -184,6 +190,38 @@ def advisory_status(state_dir):
     if cached:
         return _status({**cached, "bundled": False})
     return _status(detail="No valid CISA catalog is available. Refresh to download it.")
+
+
+def validate_intelligence(value):
+    """Keep only known fields. Tracker membership is separate from the CISA index."""
+    if not isinstance(value, dict):
+        raise ValueError("Malformed defense intelligence")
+    snapshot = _validate_snapshot(value.get("kev"))
+    tracker = value.get("project_zero")
+    if (not snapshot or "exploited_ids" not in snapshot or "ransomware_ids" not in snapshot
+            or not isinstance(tracker, list) or not 0 < len(tracker) <= 5000
+            or not all(isinstance(cve, str) and len(cve) <= 32 and _CVE.fullmatch(cve) for cve in tracker)
+            or len(set(tracker)) != len(tracker)):
+        raise ValueError("Incomplete exploitation index")
+    return {"kev": snapshot, "project_zero": tracker}
+
+
+def advisory_status(state_dir):
+    """Prefer the newest complete CISA release, including the verified community feed."""
+    from . import feeds
+
+    local = _local_status(state_dir)
+    doc = feeds._load_cached(state_dir)
+    if not doc or doc.get("custom_key") or "intelligence" not in doc:
+        return local
+    try:
+        snapshot = validate_intelligence(doc["intelligence"])["kev"]
+        if local.get("available") and _timestamp(snapshot["released_at"]) <= _timestamp(local["released_at"]):
+            return local
+    except (TypeError, ValueError):
+        return local
+    return _status({**snapshot, "bundled": False, "signed_feed": True},
+                   "CISA index from the signed Rapid-Defense Feed.")
 
 
 def refresh_advisories(state_dir):
