@@ -7,6 +7,29 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.2",
+        "date": "2026-12-19",
+        "title": "Automatic defense updates",
+        "summary": "Wardr checks for signed detection rules and package advisories while it runs online.",
+        "highlights": [
+            {
+                "tag": "New", "title": "Background checks",
+                "detail": "Wardr checks at startup if due and then hourly. New rules apply to recent events. "
+                          "Run a software assessment to check installed packages against new advisories.",
+            },
+            {
+                "tag": "Improved", "title": "Keep working offline",
+                "detail": "If a download or signature check fails, Wardr keeps your verified defenses and retries "
+                          "automatically. Offline mode uses saved defenses without downloading.",
+            },
+            {
+                "tag": "Improved", "title": "See when Wardr will check again",
+                "detail": "Open Threat intelligence to see the next check or retry. "
+                          "Choose Update defenses to check immediately.",
+            },
+        ],
+    },
+    {
         "version": "0.5.1",
         "date": "2026-12-16",
         "title": "Update defenses from the dashboard",
