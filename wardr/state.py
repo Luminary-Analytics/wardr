@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import account, actions, ai_tiers, assessment, changelog, checks, egress, exposure, feeds, fim, guardian, hunting, intel, inventory, legal, local_ai, pentest, remediation, reporting, supply_chain, surface, watermarks
+from .defense_updates import DefenseUpdates, RefreshBusy
 from .monitor import Monitor
 from .plan import build_plan, prioritize_software, project_tasks
 from .report import SEVERITIES, assess_posture, check_with_current_evidence, monitoring_coverage_gap, parse_evidence_time
@@ -272,9 +273,7 @@ class WardrState:
         self._guard_error = None
         self._advisory_running = False
         self._advisory_error = None
-        self._feed_running = False
-        self._feed_revision = None
-        self._feed_status = None
+        self.defense_updates = DefenseUpdates(directory, offline=offline)
         self._exposure_running = False
         self._exposure_error = None
         self._exposure = None
@@ -1800,29 +1799,15 @@ class WardrState:
                 self._software_running = False
 
     def feed_status(self) -> dict:
-        revision = feeds.cache_revision(self.directory)
-        with self._lock:
-            if self._feed_status is None or self._feed_revision != revision:
-                self._feed_status = feeds.feed_status(self.directory)
-                self._feed_revision = revision
-            return {**self._feed_status, "running": self._feed_running}
+        return self.defense_updates.status()
 
     def refresh_feed(self) -> dict:
         if self.offline:
             raise ValueError("Defense feed downloads are disabled in offline mode.")
-        with self._lock:
-            if self._feed_running:
-                raise BusyError("A defense feed refresh is already running.")
-            self._feed_running = True
         try:
-            status = feeds.refresh_feed(self.directory)
-            with self._lock:
-                self._feed_status = None
-                self._threats_cache = None
-            return status
-        finally:
-            with self._lock:
-                self._feed_running = False
+            return self.defense_updates.refresh()
+        except RefreshBusy as exc:
+            raise BusyError(str(exc)) from exc
 
     def preview_report(self, kind: str, item_id: str, *, notes: str = "", suspected_zero_day: bool = False) -> dict:
         source_item = None

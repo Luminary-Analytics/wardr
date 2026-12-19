@@ -524,7 +524,8 @@ def smoke(baseline, installed_python=None, candidate=None):
             worker.start()
             try:
                 with fixture_transport(python):
-                    environment = {**os.environ, "SSL_CERT_FILE": str(cert), "WARDR_SMOKE_FEED": str(server.server_port),
+                    # This fixture serves only the simulated app release, never the live defense feed.
+                    environment = {**os.environ, "WARDR_AUTO_DEFENSES": "0", "SSL_CERT_FILE": str(cert), "WARDR_SMOKE_FEED": str(server.server_port),
                                    "WARDR_SMOKE_ROOT": str(root)}
                     upgrade(root, python, current, target, before_html, after_html, environment=environment)
             finally:

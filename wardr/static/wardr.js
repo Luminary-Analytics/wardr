@@ -1188,6 +1188,26 @@ function showMonitoring(monitor, scan) {
   });
 }
 
+function showDefenseFeed(feed, offline) {
+  const available = feed?.available;
+  setText("feed-state", available ? "Rapid-Defense Feed · " + feed.version : "Rapid-Defense Feed");
+  const summary = available
+    ? plural(feed.rule_count, "event rule") + " · " + plural(feed.advisory_count, "advisory", "advisories")
+      + " · Checked " + humanDate(feed.verified_at)
+    : "No signed feed installed.";
+  let detail;
+  if (offline) detail = available ? "Offline · Using saved defenses" : "Offline · Downloads paused";
+  else if (feed?.running) detail = "Checking for new defenses…";
+  else if (feed?.custom_key) detail = "Custom feed · Automatic updates paused";
+  else if (feed?.automatic && feed.next_check_at) {
+    detail = (feed.error ? "Retry " : "Next automatic check ") + humanDate(feed.next_check_at);
+  } else detail = "Automatic updates off";
+  const error = !offline && !feed?.running && feed?.error;
+  element("feed-state").dataset.tone = error ? "error" : "ok";
+  setText("feed-detail", [summary, error && (available ? "Update failed. Saved defenses remain active." : "Update failed."), detail]
+    .filter(Boolean).join(" · "));
+}
+
 function showIntel(intel) {
   const date = humanDate(intel.refreshed_at);
   const label = intel.state === "running" ? "Fetching the CISA catalog…"
@@ -1699,13 +1719,7 @@ function renderStatus(data) {
   showAITiers(data.ai);
   showMonitoring(data.monitoring, data.scan);
   showIntel(data.intel);
-  const feed = data.feed;
-  setText("feed-state", feed?.available ? "Rapid-Defense Feed · " + feed.version : "Rapid-Defense Feed");
-  setText("feed-detail", feed?.available
-    ? plural(feed.rule_count, "event rule") + " · " + plural(feed.advisory_count, "advisory", "advisories")
-      + " · Checked " + humanDate(feed.verified_at)
-    : data.offline ? "No feed installed. Go online to update defenses or import a signed feed."
-      : "Download signed event rules and software advisories from getwardr.com.");
+  showDefenseFeed(data.feed, data.offline);
   renderAccount(data.account);
   renderWhatsNew(data.whats_new, data.account);
   renderNotice();

@@ -51,6 +51,18 @@ Rapid-Defense Feeds (`wardr/feeds.py`) deliver rapid detection rules and OSV-com
 - **Declarative rules only (Zero ReDoS, Zero RCE)**: Rules use strictly bounded case-insensitive substring predicates (`event` or `burst` over bounded time windows)—never arbitrary code, shell commands, or unbounded regular expressions.
 - **Allowlisted mitigations only**: Optional `mitigation_id` fields are validated against `feeds.ALLOWED_MITIGATIONS` (only locally compiled, audited Wardr repair IDs). Even a validly signed feed with an unlisted `mitigation_id` is rejected.
 
+### Automatic delivery
+
+`wardr/defense_updates.py` runs a background thread for each online dashboard,
+watch process or continuous fleet agent. The saved verification time determines
+the next hourly check. Failed checks retry after 5, 10, 20, 40 and then 60 minutes.
+Manual checks share the same worker state. An OS file lock serializes writers
+across processes. A verified replacement invalidates cached alert results on
+the next evaluation. Package matches refresh on the next software assessment.
+
+Offline mode blocks all feed downloads. Set `WARDR_AUTO_DEFENSES=0` for manual
+downloads only. New imports with a custom key also pause the timer.
+
 ### Example Rapid-Defense Feed bundle
 
 ```json
