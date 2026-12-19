@@ -117,11 +117,11 @@ against vendor advisories and tests at each affected and fixed boundary.
 ### Verify the signed defense feed on the release candidate
 
 From a trusted environment with the built wheel installed, run
-`python -I tests/smoke_defense_feed.py 0.5.1` with the intended release version.
+`python -I tests/smoke_defense_feed.py 0.5.2` with the intended release version.
 The OS matrix runs this against the packaged client. Each live installer
 upgrade repeats it with the installed interpreter. The test uses a temporary
-state directory, checks the dashboard button and calls its authenticated
-refresh endpoint against getwardr.com. Synthetic events and inventory records
+state directory and waits for the background worker to fetch the signed feed
+from getwardr.com. It polls dashboard status without requesting a refresh. Synthetic events and inventory records
 exercise the signed rules and package advisories. A separate offline process
 must retain the feed bytes, alert IDs, matches and red shield. No OS security
 setting is changed. Review the fixtures alongside future feed changes.

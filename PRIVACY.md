@@ -26,7 +26,14 @@ Telemetry is **disabled by default** and requires your explicit opt-in. If you c
 - **Tier 1 (Always-On Local Radar)** and **Tier 3 (Local Ollama AI)** run 100% locally with zero outbound AI calls.
 - If you explicitly enable **Tier 2 Free Cloud AI Offload**, Wardr transmits only a redacted posture summary over HTTPS to the provider endpoint you configured. Your API key is stored locally with owner-only (`0600`) file permissions.
 
-## 5. Offline / Air-Gapped Mode
+## 5. Defense downloads and offline mode
+
+Online dashboards and continuous monitors automatically request public defense
+rules and signatures from getwardr.com over HTTPS at startup when due and hourly,
+with retries after failures. The server sees the connection IP, request time
+and user agent. Requests contain no events or software inventory. Set
+`WARDR_AUTO_DEFENSES=0` before launch for manual feed downloads only.
+
 Security researchers and air-gapped environments can run `wardr serve --offline` to disable all outbound network requests, account sync, advisory downloads, and cloud telemetry.
 
 ## 6. Storage, Export, and Deletion Rights

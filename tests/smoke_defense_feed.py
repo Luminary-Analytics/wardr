@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from wardr import feeds
 from wardr.server import DashboardServer
@@ -44,7 +45,16 @@ def request(server, path, payload=None, expected=200):
 
 def exercise(store, offline):
     state = WardrState(store, offline=offline)
-    with DashboardServer(0, state) as server:
+    if not offline:
+        assert not state.feed_status()["available"]
+        now = datetime.now(timezone.utc).isoformat()
+        state.monitor._record_scan_events([
+            {"id": f"{rule}-{i}", "source": source, "title": title, "detail": detail,
+             "severity": "medium", "at": now}
+            for rule, source, title, detail, count in SIGNALS for i in range(count)
+        ])
+        assert not any(a["rule_id"].startswith("feed/") for a in state.active_threats()["alerts"])
+    with DashboardServer(0, state) as server, state.defense_updates:
         worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         worker.start()
         try:
@@ -53,16 +63,16 @@ def exercise(store, offline):
             assert b'element("feed-button").addEventListener("click", refreshFeed)' in script
             assert b'await request("/api/feed/refresh", {})' in script
             if not offline:
-                assert not request(server, "/api/feed")["available"]
-                now = datetime.now(timezone.utc).isoformat()
-                state.monitor._record_scan_events([
-                    {"id": f"{rule}-{i}", "source": source, "title": title, "detail": detail,
-                     "severity": "medium", "at": now}
-                    for rule, source, title, detail, count in SIGNALS for i in range(count)
-                ])
-                before = request(server, "/api/status")
-                assert not any(a["rule_id"].startswith("feed/") for a in before["threats"]["alerts"])
-                refreshed = request(server, "/api/feed/refresh", {})
+                # No POST or button click. The normal background worker must fetch and activate the feed.
+                deadline = time.monotonic() + 45
+                while True:
+                    refreshed = request(server, "/api/feed")
+                    assert refreshed["automatic"] and not refreshed["error"], refreshed
+                    if refreshed["available"] and not refreshed["running"]:
+                        break
+                    assert time.monotonic() < deadline, "Background update did not complete"
+                    time.sleep(0.1)
+                assert refreshed["next_check_at"]
                 assert refreshed["available"] and refreshed["rule_count"] >= len(SIGNALS)
                 assert refreshed["advisory_count"] >= 3
                 result = request(server, "/api/software/assess", {
@@ -82,7 +92,9 @@ def exercise(store, offline):
             assert all("feed/" + row[0] in alerts for row in SIGNALS), sorted(alerts)
             feed = request(server, "/api/feed")
             assert feed["available"] and status["feed"]["version"] == feed["version"]
-            return {"feed": feed, "alerts": alerts, "matches": status["posture"]["kev_matches"],
+            assert feed["automatic"] == (not offline)
+            persisted = {k: feed[k] for k in ("version", "verified_at", "rule_count", "advisory_count")}
+            return {"feed": persisted, "alerts": alerts, "matches": status["posture"]["kev_matches"],
                     "cache": sha256((store / feeds._CACHE_FILE).read_bytes()).hexdigest()}
         finally:
             state.monitor.stop()
@@ -102,7 +114,7 @@ def main():
         output = subprocess.check_output([sys.executable, "-I", str(Path(__file__).resolve()),
                                           sys.argv[1], folder], timeout=90)
         assert json.loads(output) == live, "Feed, alerts or matches changed across restart"
-        print(f"{platform.system()} {platform.machine()} Wardr {sys.argv[1]} verified signed getwardr.com "
+        print(f"{platform.system()} {platform.machine()} Wardr {sys.argv[1]} automatically verified signed getwardr.com "
               f"feed {live['feed']['version']}, all three feed alerts, five package records and red shield "
               "across an offline process restart.")
 

@@ -580,7 +580,7 @@ def serve(state: WardrState, port: int, open_browser: bool, auto_advisories: boo
             except BusyError:
                 pass
 
-    with DashboardServer(port, state, update_blocker=update_blocker) as server:
+    with DashboardServer(port, state, update_blocker=update_blocker) as server, state.defense_updates:
         state.monitor.start()
         state.start_scan()
         state.start_exposure()

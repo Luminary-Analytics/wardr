@@ -58,12 +58,12 @@ To install from the wheel, use Python 3.11 or later and run these commands
 from your downloads folder. [Set up pipx](https://pipx.pypa.io/stable/)
 
 ```console
-pipx install ./wardr-0.5.1-py3-none-any.whl
+pipx install ./wardr-0.5.2-py3-none-any.whl
 wardr
 ```
 
 To upgrade from v0.2.0, close Wardr, download the latest wheel, and run
-`pipx install --force ./wardr-0.5.1-py3-none-any.whl` once. Launch Wardr again
+`pipx install --force ./wardr-0.5.2-py3-none-any.whl` once. Launch Wardr again
 as the account whose security settings you want to check.
 
 ## Dashboard
@@ -256,11 +256,21 @@ acting. Each successful assessment replaces the previous inventory.
 
 ### Update detection rules and package advisories
 
-Choose **Threat intelligence → Update defenses** in Wardr 0.5.1 or run
-`wardr feed --refresh` on Wardr 0.5.0 or later. Wardr downloads the public feed and
-its detached signature from getwardr.com and checks the signature with its
-pinned key. The request sends no inventory or event data. Use `wardr feed`
-to check the installed version. The dashboard can use cached rules offline.
+While online, the desktop app, `wardr serve`, `wardr watch` and `wardr fleet agent`
+check for signed defenses at startup and hourly in the background. A successful
+check within the last hour counts across restarts. Wardr downloads the public
+feed and signature from getwardr.com, verifies them with its pinned key and
+keeps the last working copy if verification or download fails. Retries start
+after five minutes and back off to hourly. No inventory or event data is sent.
+
+**Threat intelligence** shows the last check and next check or retry.
+Choose **Update defenses** or run `wardr feed --refresh` to check immediately.
+Run `wardr feed` to see the installed version. Use `wardr serve --offline` or
+`wardr watch --offline` to keep using saved rules without downloading.
+Set `WARDR_AUTO_DEFENSES=0` before launch to allow only manual feed downloads.
+New imports with a custom signing key pause automatic downloads. If you imported
+a custom feed with an older client, set this variable before upgrading because
+older caches lack key information.
 
 Wardr rechecks recent events against the new rules. Run a software assessment
 to check installed versions. A feed update does not patch packages. CISA
@@ -359,7 +369,7 @@ verifies downloads offline using PyCA cryptography without an OpenSSL
 command. [Release downloads](https://getwardr.com/#release)
 
 ```console
-wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.5.1-py3-none-any.whl
+wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.5.2-py3-none-any.whl
 ```
 
 See the [security policy](SECURITY.md) for private vulnerability reporting and

@@ -97,12 +97,24 @@ class Phase1DashboardEndpointsTests(unittest.TestCase):
             code, response = self._req("POST", url, body={})
             self.assertEqual(code, 400)
             self.assertIn("offline", response["error"])
-            self.state.offline = False
+            self.state = self.server.state = WardrState(self.state.directory)
             self.assertEqual(self._req("POST", url, body={"url": "https://example.org"})[0], 404)
-            self.state._feed_running = True
-            self.assertEqual(self._req("POST", url, body={})[0], 409)
-            self.state._feed_running = False
             download.assert_not_called()
+            entered, finish = threading.Event(), threading.Event()
+
+            def slow_refresh(*args, **kwargs):
+                entered.set()
+                finish.wait(5)
+                raise feeds.FeedError("Unavailable")
+
+            download.side_effect = slow_refresh
+            with self.state.defense_updates:
+                try:
+                    self.assertTrue(entered.wait(3))
+                    self.assertEqual(self._req("POST", url, body={})[0], 409)
+                    self.assertTrue(self._req("GET", "/api/feed")[1]["running"])
+                finally:
+                    finish.set()
             download.side_effect = [feeds.FeedError("Unavailable"), {"available": True, "version": "sample"}]
             self.assertEqual(self._req("POST", url, body={})[0], 400)
             self.assertFalse(self.state.feed_status()["running"])

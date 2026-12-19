@@ -5,6 +5,7 @@ references to locally allowlisted remediation primitives. They never carry
 executable code or shell commands.
 """
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import http.client
 import json
@@ -26,6 +27,7 @@ FEED_SIG_PATH = "/feeds/defense-v1.json.sig"
 _PUBLIC_KEY = Path(__file__).with_name("keys") / "release.pem"
 _CACHE_FILE = "defense-feed.json"
 _MAX_FEED_BYTES = 2 * 1024 * 1024
+_MAX_CACHE_BYTES = _MAX_FEED_BYTES + 4096
 _MAX_RULES = 250
 _MAX_ADVISORIES = 2000
 _IO_TIMEOUT = 8
@@ -255,6 +257,8 @@ def _atomic_save(state_dir: Path, payload: dict) -> None:
             json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
             handle.write("\n")
             handle.flush()
+            if os.fstat(handle.fileno()).st_size > _MAX_CACHE_BYTES:
+                raise FeedError("Verified feed exceeds the local cache size limit.")
             os.fsync(handle.fileno())
         temporary.replace(path)
     finally:
@@ -272,6 +276,34 @@ def _read_file_bounded(path: Path, maximum: int) -> bytes:
     return data
 
 
+@contextmanager
+def _feed_lock(state_dir):
+    """Serialize signed downloads and offline imports across processes sharing a cache."""
+    path = Path(state_dir) / ".defense-feed.lock"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise FeedError("Could not open the local defense feed lock.") from exc
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                if not os.fstat(fd).st_size:
+                    os.write(fd, b"0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise FeedError("Another Wardr process is updating the defense feed.") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
 def import_feed(
     state_dir: Path,
     bundle_path: Path,
@@ -283,9 +315,12 @@ def import_feed(
     sig_bytes = _read_file_bounded(signature_path, 64)
     key_bytes = _read_file_bounded(public_key_path, 2048) if public_key_path is not None else None
     verified = verify_feed_bytes(feed_bytes, sig_bytes, key_bytes)
-    _enforce_monotonic_freshness(state_dir, verified)
+    if public_key_path is not None and key_bytes.strip() != _PUBLIC_KEY.read_bytes().strip():
+        verified["custom_key"] = True
     try:
-        _atomic_save(state_dir, verified)
+        with _feed_lock(state_dir):
+            _enforce_monotonic_freshness(state_dir, verified)
+            _atomic_save(state_dir, verified)
     except OSError as exc:
         raise FeedError("Could not save the verified Rapid-Defense Feed in Wardr's data directory.") from exc
     return public_feed_status(verified)
@@ -332,8 +367,15 @@ def _enforce_monotonic_freshness(state_dir: Path, verified: dict) -> None:
         raise FeedError("Conflicting feeds have the same publication time. The existing feed was kept.")
 
 
-def refresh_feed(state_dir: Path, *, public_key_bytes: bytes | None = None) -> dict:
+def refresh_feed(state_dir: Path, *, public_key_bytes: bytes | None = None, automatic=False) -> dict:
     """Download, verify over Ed25519, and cache the latest signed Rapid-Defense Feed."""
+    with _feed_lock(state_dir):
+        if automatic and feed_status(state_dir).get("custom_key"):
+            raise FeedError("Automatic downloads are paused for a custom signing key.")
+        return _download_and_install(state_dir, public_key_bytes)
+
+
+def _download_and_install(state_dir, public_key_bytes):
     feed_bytes = _https_get(FEED_PATH, _MAX_FEED_BYTES)
     sig_bytes = _https_get(FEED_SIG_PATH, 64)
     verified = verify_feed_bytes(feed_bytes, sig_bytes, public_key_bytes)
@@ -360,8 +402,8 @@ def _load_cached(state_dir: Path) -> dict | None:
     path = Path(state_dir) / _CACHE_FILE
     try:
         with path.open("rb") as stream:
-            raw = stream.read(_MAX_FEED_BYTES + 4097)
-        if len(raw) > _MAX_FEED_BYTES + 4096:
+            raw = stream.read(_MAX_CACHE_BYTES + 1)
+        if len(raw) > _MAX_CACHE_BYTES:
             return None
         doc = json.loads(raw)
         if not isinstance(doc, dict) or doc.get("schema_version") != 1:
@@ -389,6 +431,7 @@ def public_feed_status(doc: dict | None, *, detail: str | None = None) -> dict:
         "version": doc.get("version"),
         "published_at": doc.get("published_at"),
         "verified_at": doc.get("verified_at"),
+        "custom_key": doc.get("custom_key") is True,
         "rule_count": len(doc.get("rules", ())),
         "advisory_count": len(doc.get("advisories", ())),
         "detail": detail or "Verified with Ed25519. Declarative rules and rapid advisories active.",

@@ -15,6 +15,7 @@ from . import (
     guardian, hunting, intel, inventory, local_ai, pentest, remediation, reporting, service, surface,
     threat_network, updater, watermarks,
 )
+from .defense_updates import DefenseUpdates
 from .monitor import Monitor
 from .plan import build_plan, html_plan, prioritize_software, project_tasks, text_plan
 from .release import ReleaseError, verify_release
@@ -80,6 +81,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     pt_cmd.add_argument("--format", choices=("text", "json"), default="text")
     watch = commands.add_parser("watch", help="Monitor locally and emit each new event as one JSON line.")
+    watch.add_argument("--offline", action="store_true", help="Keep monitoring without defense downloads.")
     watch.add_argument("--interval", type=lambda value: _integer(value, 5, 3600), default=30,
                        help="Seconds between event polls. Default 30.")
     advisories = commands.add_parser("advisories", help="Read the local CISA catalog summary.")
@@ -348,7 +350,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(pentest.format_pentest_text(pt_res), end="")
         elif args.command == "watch":
-            _watch(directory, args.interval)
+            with DefenseUpdates(directory, offline=args.offline):
+                _watch(directory, args.interval)
         elif args.command == "advisories":
             get_catalog = intel.refresh_advisories if args.refresh else intel.advisory_status
             print(json_report(intel.public_status(get_catalog(directory))), end="")
@@ -440,7 +443,8 @@ def main(argv: list[str] | None = None) -> int:
             elif args.fleet_action == "checkin":
                 print(json_report(fleet_agent.checkin_once(directory)), end="")
             elif args.fleet_action == "agent":
-                fleet_agent.run_agent(directory, interval=args.interval)
+                with DefenseUpdates(directory):
+                    fleet_agent.run_agent(directory, interval=args.interval)
             elif args.fleet_action == "status":
                 print(json_report(fleet_agent.agent_status(directory)), end="")
         elif args.command == "threat-network":

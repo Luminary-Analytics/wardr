@@ -29,7 +29,10 @@ PRIVACY_SECTIONS: tuple[dict, ...] = (
             "Diagnostic and threat telemetry is OFF by default and requires your explicit opt-in. When opted in, "
             "Wardr strips usernames, hostnames, home directory paths, local IP addresses, email addresses, and API key "
             "patterns locally BEFORE transmission. You can inspect the exact redacted JSON payload in-app at any time "
-            "and opt out with one click."
+            "and opt out with one click. Online dashboards and continuous monitors automatically check "
+            "getwardr.com for signed defenses when due at startup and hourly, with retries after failures. "
+            "The server sees the connection IP, request time and user agent. These requests contain no events "
+            "or software inventory. Set WARDR_AUTO_DEFENSES=0 before launch for manual feed downloads only."
         ),
     },
     {
