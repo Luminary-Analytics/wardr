@@ -24,9 +24,9 @@ from . import intel
 
 
 FEED_HOST = "getwardr.com"
-FEED_PATH = "/feeds/defense-v1.json"
-FEED_SIG_PATH = "/feeds/defense-v1.json.sig"
-_PUBLIC_KEY = Path(__file__).with_name("keys") / "release.pem"
+FEED_PATH = "/feeds/defense-v2.json"
+FEED_SIG_PATH = "/feeds/defense-v2.json.sig"
+_PUBLIC_KEY = Path(__file__).with_name("keys") / "defense.pem"
 _CACHE_FILE = "defense-feed.json"
 _MAX_FEED_BYTES = 2 * 1024 * 1024
 _MAX_CACHE_BYTES = _MAX_FEED_BYTES + 4096

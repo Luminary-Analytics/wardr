@@ -7,6 +7,24 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.4",
+        "date": "2026-12-21",
+        "title": "Independent defense signing",
+        "summary": "Wardr can now receive defenses published while the release Mac is offline.",
+        "highlights": [
+            {
+                "tag": "New", "title": "Dedicated defense key",
+                "detail": "Wardr checks new defenses with a separate key. Only the app release key "
+                          "can authorize a software upgrade.",
+            },
+            {
+                "tag": "Improved", "title": "Automatic delivery",
+                "detail": "Online checks continue hourly. Saved defenses stay available offline and "
+                          "while Wardr retries a failed check.",
+            },
+        ],
+    },
+    {
         "version": "0.5.3",
         "date": "2026-12-21",
         "title": "Signed vulnerability index",
