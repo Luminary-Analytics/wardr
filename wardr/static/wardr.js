@@ -1193,6 +1193,7 @@ function showDefenseFeed(feed, offline) {
   setText("feed-state", available ? "Rapid-Defense Feed · " + feed.version : "Rapid-Defense Feed");
   const summary = available
     ? plural(feed.rule_count, "event rule") + " · " + plural(feed.advisory_count, "advisory", "advisories")
+      + (feed.project_zero_count ? " · Project Zero tracks " + feed.project_zero_count + " CVEs" : "")
       + " · Checked " + humanDate(feed.verified_at)
     : "No signed feed installed.";
   let detail;
@@ -1218,9 +1219,9 @@ function showIntel(intel) {
   const stale = intel.available && (!Number.isFinite(age) || age < 0 || age > 7 * 86400000);
   element("intel-state").dataset.tone = intel.error || stale || !intel.available ? "error" : "ok";
   element("intel-version").hidden = !date;
-  const origin = intel.bundled ? "Included with Wardr" : "Downloaded";
+  const origin = intel.signed_feed ? "Signed defense feed" : intel.bundled ? "Included with Wardr" : "Downloaded";
   setText("intel-version", date ? (state.data?.offline ? "Offline · " : "") + origin
-    + " · CISA " + intel.catalog_version + (intel.bundled ? "" : " · Checked " + date)
+    + " · CISA " + intel.catalog_version + (intel.bundled ? "" : (intel.signed_feed ? " · Released " : " · Checked ") + date)
     + (stale ? " · Refresh when online to check for new listings." : "") : "");
   const advisories = (intel.advisories || []).slice(0, 25);
   element("intel-advisories").hidden = advisories.length === 0;

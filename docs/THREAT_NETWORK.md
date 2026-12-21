@@ -63,6 +63,20 @@ the next evaluation. Package matches refresh on the next software assessment.
 Offline mode blocks all feed downloads. Set `WARDR_AUTO_DEFENSES=0` for manual
 downloads only. New imports with a custom key also pause the timer.
 
+### Intelligence in the signed community feed
+
+The publisher compares CISA KEV with its official mirror and monitors Google
+Project Zero’s public tracker. It checks GitHub-reviewed advisories for matching
+CVE IDs. Only version intervals that the shipped assessment engine can test at
+both boundaries become automatic package records. Event rules remain curated.
+
+The optional signed `intelligence` object contains a complete compact `kev`
+snapshot and distinct `project_zero` identifiers. Only a community-key feed
+can contribute the CISA index. Wardr reads it after a feed swap and prefers a
+newer valid local index. It rejects index removal, rollback and same-date
+conflicts. Project Zero membership alone never produces a CISA label or a
+machine-specific finding. Clients through 0.5.2 ignore the additional field.
+
 ### Example Rapid-Defense Feed bundle
 
 ```json

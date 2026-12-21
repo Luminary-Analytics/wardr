@@ -58,12 +58,12 @@ To install from the wheel, use Python 3.11 or later and run these commands
 from your downloads folder. [Set up pipx](https://pipx.pypa.io/stable/)
 
 ```console
-pipx install ./wardr-0.5.2-py3-none-any.whl
+pipx install ./wardr-0.5.3-py3-none-any.whl
 wardr
 ```
 
 To upgrade from v0.2.0, close Wardr, download the latest wheel, and run
-`pipx install --force ./wardr-0.5.2-py3-none-any.whl` once. Launch Wardr again
+`pipx install --force ./wardr-0.5.3-py3-none-any.whl` once. Launch Wardr again
 as the account whose security settings you want to check.
 
 ## Dashboard
@@ -243,6 +243,12 @@ that request. [CISA Known Exploited Vulnerabilities catalog](https://www.cisa.go
 New installations include a [CISA KEV snapshot](https://github.com/cisagov/kev-data)
 for offline use. **Threat intelligence** shows the source, release and up to
 25 recent listings. Wardr uses the full identifier index for prioritization.
+The signed community feed also carries this index. Wardr uses the newest
+complete CISA release from the bundle, direct download or signed feed. The
+[Project Zero tracker](https://googleprojectzero.github.io/0days-in-the-wild/)
+counts publicly reported zero-days separately. Wardr 0.5.2 reads the signed
+package advisories but still needs a direct CISA refresh for a newer index.
+
 A listing means CISA has evidence of exploitation somewhere. You still need
 a version match and deployment review to understand your own risk.
 
@@ -273,8 +279,8 @@ a custom feed with an older client, set this variable before upgrading because
 older caches lack key information.
 
 Wardr rechecks recent events against the new rules. Run a software assessment
-to check installed versions. A feed update does not patch packages. CISA
-catalog updates and application updates use separate controls.
+to check installed versions. A feed update does not patch packages. Direct
+CISA downloads and application updates use separate controls.
 
 ## Early warnings and patch priorities
 
@@ -369,7 +375,7 @@ verifies downloads offline using PyCA cryptography without an OpenSSL
 command. [Release downloads](https://getwardr.com/#release)
 
 ```console
-wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.5.2-py3-none-any.whl
+wardr verify-release --manifest release.json --signature release.json.sig --public-key trusted.pem wardr-0.5.3-py3-none-any.whl
 ```
 
 See the [security policy](SECURITY.md) for private vulnerability reporting and

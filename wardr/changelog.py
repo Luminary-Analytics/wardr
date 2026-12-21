@@ -7,6 +7,29 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.3",
+        "date": "2026-12-21",
+        "title": "Signed vulnerability index",
+        "summary": "Wardr now refreshes the full CISA Known Exploited Vulnerabilities index with your defenses.",
+        "highlights": [
+            {
+                "tag": "New", "title": "Prioritize actively exploited vulnerabilities",
+                "detail": "Run a software assessment to compare package versions with signed advisories. "
+                          "Wardr uses the newest complete CISA index to prioritize matches.",
+            },
+            {
+                "tag": "New", "title": "Track reported zero-days",
+                "detail": "Threat intelligence shows how many CVEs Google Project Zero tracks. "
+                          "This count is separate from findings on your device.",
+            },
+            {
+                "tag": "Improved", "title": "Keep the latest verified index offline",
+                "detail": "Wardr rejects incomplete or conflicting indexes and keeps a newer local catalog "
+                          "when the feed carries an older release.",
+            },
+        ],
+    },
+    {
         "version": "0.5.2",
         "date": "2026-12-19",
         "title": "Automatic defense updates",

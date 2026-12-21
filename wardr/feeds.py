@@ -20,6 +20,8 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
 
+from . import intel
+
 
 FEED_HOST = "getwardr.com"
 FEED_PATH = "/feeds/defense-v1.json"
@@ -194,6 +196,12 @@ def _parse_feed_document(feed_bytes: bytes) -> dict:
 
         default_modified = parsed_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         advisories = [_validate_advisory(item, default_modified) for item in raw_advisories]
+        intelligence = {}
+        if "intelligence" in doc:
+            index = intel.validate_intelligence(doc["intelligence"])
+            if intel._timestamp(index["kev"]["released_at"]) > parsed_time:
+                raise ValueError("The CISA catalog postdates its signed feed.")
+            intelligence["intelligence"] = index
     except (AttributeError, KeyError, RecursionError, TypeError, ValueError) as exc:
         raise FeedError(f"The Rapid-Defense Feed failed validation: {exc}") from exc
 
@@ -205,6 +213,7 @@ def _parse_feed_document(feed_bytes: bytes) -> dict:
         "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rules": rules,
         "advisories": advisories,
+        **intelligence,
     }
 
 
@@ -363,6 +372,22 @@ def _enforce_monotonic_freshness(state_dir: Path, verified: dict) -> None:
         return
     if new_dt < old_dt:
         raise FeedError("Refused older Rapid-Defense Feed (anti-rollback protection).")
+    previous = existing.get("intelligence")
+    incoming = verified.get("intelligence")
+    if previous and not existing.get("custom_key") and not verified.get("custom_key"):
+        if not incoming:
+            raise FeedError("Refused removal of the signed exploitation index.")
+        try:
+            before = intel.validate_intelligence(previous)["kev"]
+        except ValueError:
+            before = None  # A verified feed can repair a corrupt local cache.
+        if before:
+            current = incoming["kev"]
+            first, second = (intel._timestamp(item["released_at"]) for item in (before, current))
+            if second < first or (second == first and not intel._same_indexes(before, current)):
+                raise FeedError("Refused an older or conflicting CISA index.")
+        if new_dt == old_dt and previous != incoming:
+            raise FeedError("Conflicting intelligence at the same publication time.")
     if new_dt == old_dt and any(existing.get(key) != verified[key] for key in ("version", "rules", "advisories")):
         raise FeedError("Conflicting feeds have the same publication time. The existing feed was kept.")
 
@@ -426,8 +451,13 @@ def public_feed_status(doc: dict | None, *, detail: str | None = None) -> dict:
             "advisory_count": 0,
             "detail": detail or "No Rapid-Defense Feed installed yet. Import a signed bundle or refresh online.",
         }
+    try:
+        tracker = intel.validate_intelligence(doc.get("intelligence"))["project_zero"]
+    except ValueError:
+        tracker = []
     return {
         "available": True,
+        "project_zero_count": len(tracker) if not doc.get("custom_key") else 0,
         "version": doc.get("version"),
         "published_at": doc.get("published_at"),
         "verified_at": doc.get("verified_at"),
