@@ -51,6 +51,16 @@ Rapid-Defense Feeds (`wardr/feeds.py`) deliver rapid detection rules and OSV-com
 - **Declarative rules only (Zero ReDoS, Zero RCE)**: Rules use strictly bounded case-insensitive substring predicates (`event` or `burst` over bounded time windows)—never arbitrary code, shell commands, or unbounded regular expressions.
 - **Allowlisted mitigations only**: Optional `mitigation_id` fields are validated against `feeds.ALLOWED_MITIGATIONS` (only locally compiled, audited Wardr repair IDs). Even a validly signed feed with an unlisted `mitigation_id` is rejected.
 
+### Independent verification keys
+
+Starting in 0.5.4 the client uses `/feeds/defense-v2.json` and its detached
+signature. The document schema remains version 1. The application pins
+`wardr/keys/defense.pem` independently from `wardr/keys/release.pem`.
+A defense signature cannot authorize an application upgrade. The client
+does not fall back to a different signing key after a verification failure.
+Previously installed rules remain active until a valid replacement passes
+freshness checks. Explicitly imported custom keys still pause automatic updates.
+
 ### Automatic delivery
 
 `wardr/defense_updates.py` runs a background thread for each online dashboard,

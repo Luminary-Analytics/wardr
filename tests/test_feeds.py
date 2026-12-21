@@ -73,6 +73,21 @@ def _sample_feed(*, mitigation_id="ssh-directory-permissions"):
 
 
 class RapidDefenseFeedTests(unittest.TestCase):
+    def test_online_key_is_independent_from_release_key(self):
+        release = feeds._PUBLIC_KEY.with_name("release.pem")
+        self.assertEqual(feeds.FEED_PATH, "/feeds/defense-v2.json")
+        self.assertEqual(feeds.FEED_SIG_PATH, feeds.FEED_PATH + ".sig")
+        self.assertNotEqual(feeds._PUBLIC_KEY.read_bytes(), release.read_bytes())
+        private, _ = _keypair()
+        body = json.dumps(_sample_feed()).encode()
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            with patch.object(feeds, "_https_get", side_effect=[body, private.sign(body)]) as get:
+                with self.assertRaises(feeds.FeedError):
+                    feeds.refresh_feed(cache)
+                self.assertEqual(get.call_count, 2)
+                self.assertFalse(feeds.feed_status(cache)["available"])
+
     def test_signed_feed_import_and_hunting_evaluation(self):
         private, public_pem = _keypair()
         feed_bytes = json.dumps(_sample_feed()).encode("utf-8")
