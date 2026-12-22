@@ -216,21 +216,23 @@ class FleetStore:
 
     # --- Operator & RBAC management ---
 
-    def ensure_bootstrap_admin(self, username: str = "admin", password: str | None = None) -> tuple[str, str] | None:
-        """Create an initial admin account if no operators exist yet. Returns (user, password) if created."""
+    def ensure_bootstrap_admin(self, username: str, password: str) -> None:
+        """Create the first operator once, without returning the credential."""
         with self._lock, closing(self._connect()) as conn, conn:
-            count = conn.execute("SELECT COUNT(*) FROM operators").fetchone()[0]
-            if count > 0:
-                return None
-            pw = password or secrets.token_urlsafe(18)
-            salt, pw_hash = _hash_password(pw)
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM operators LIMIT 1").fetchone():
+                return
+            if not _USERNAME_RE.fullmatch(username):
+                raise ValueError("Invalid administrator username.")
+            if len(password) < 8 or not password.strip():
+                raise ValueError("Password must be at least 8 characters.")
+            salt, pw_hash = _hash_password(password)
             conn.execute(
                 "INSERT INTO operators (username, role, pw_salt, pw_hash, created_at, disabled) "
                 "VALUES (?, 'admin', ?, ?, ?, 0)",
                 (username, salt, pw_hash, _iso()),
             )
             self._audit(conn, "system", "system", "bootstrap_admin", username, "Created initial Fleet administrator.")
-            return username, pw
 
     def create_operator(self, username: str, password: str, role: str, *, actor: str, actor_role: str) -> dict:
         if not isinstance(username, str) or not _USERNAME_RE.fullmatch(username):

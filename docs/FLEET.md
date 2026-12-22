@@ -97,7 +97,7 @@ sequenceDiagram
 wardr --state-dir /var/lib/wardr-fleet fleet server --host 127.0.0.1 --port 8443
 ```
 
-On first launch, Wardr creates the SQLite store (`fleet/fleet.sqlite3`) and prints a generated bootstrap administrator password. Open the Fleet Web Console (`http://127.0.0.1:8443/` locally, or behind TLS in production) to sign in, add additional `responder`/`viewer` team members, and generate enrollment tokens.
+On first launch, Wardr creates the SQLite store (`fleet/fleet.sqlite3`) and prompts for a password twice without echoing it. For unattended setup, pipe a password from a secret manager into `wardr fleet server --admin-password-stdin`. Existing stores do not read a new password. The former `--admin-password` argument is rejected. Rotate the initial password if a previous version printed it to retained logs. Open the Fleet Web Console (`http://127.0.0.1:8443/` locally, or behind TLS in production) to sign in, add additional `responder`/`viewer` team members, and generate enrollment tokens.
 
 ### 2. Put TLS in front for production fleets
 

@@ -239,6 +239,7 @@ def secure_fixture(root, server, server_names):
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, private)
     context.set_servername_callback(lambda _socket, name, _context: server_names.append(name))
     server.socket = context.wrap_socket(server.socket, server_side=True)

@@ -59,21 +59,10 @@ Choose either **Render** (same platform as `getwardr.com`) using `deploy/threat-
   3. In Render (`wardr-threat-network` → **Environment**), set `WARDR_PUBLIC_URL=https://api.getwardr.com`, `WARDR_GOOGLE_CLIENT_ID`, and `WARDR_GOOGLE_CLIENT_SECRET`.
   4. Verify `curl -sS https://api.getwardr.com/oauth/providers` returns `{"providers": {"google": true, ...}}`. Desktop installs discover this automatically and enable **Continue with Google** with zero secrets shipped in client binaries.
 
-## Automated Feedback → Release Loop (`v0.4.0` → `v0.4.1+`)
-1. **One-time secret setup for automated daily GitHub triage:**
-   Copy `WARDR_ADMIN_TOKEN` from Render (`wardr-threat-network` → **Environment**) into GitHub Actions Secrets:
-   ```bash
-   gh secret set WARDR_ADMIN_TOKEN --repo Luminary-Analytics/wardr
-   ```
-   `.github/workflows/telemetry-triage.yml` then runs daily at 13:00 UTC (or on demand via `workflow_dispatch`), fetches live telemetry + zero-day clusters from `https://api.getwardr.com`, and automatically creates/updates the pinned **`[Telemetry Triage] Wardr Release Candidate Digest`** GitHub Issue with top failing checks, pen-test exposures, risky ports, compromised packages, and a validated `defense-v1.draft.json` feed bundle.
-2. **Urgent zero-day rapid defense (no app reinstall needed):**
-   Review `defense-v1.draft.json` and publish an Ed25519-signed Rapid-Defense Feed via `wardr feed --sign` / `POST /v1/feeds/publish`.
-3. **Prepare & ship the next reviewed signed release (`v0.4.1+`):**
-   ```bash
-   # Pull live telemetry into pyproject.toml + changelog.py ("What's New?")
-   WARDR_ADMIN_TOKEN=... wardr feedback-loop prepare-release --bump patch --from-live
+## Private release triage
 
-   # Review changes / add targeted check or hardening fixes, commit, then publish:
-   wardr feedback-loop publish-release --version 0.4.1
-   ```
-   Every existing customer receives the Ed25519-signed update via **Updates → Check for updates** and sees the new release highlights in **"What's New?"**.
+Run `wardr feedback-loop digest --out-dir "$PRIVATE_DIR"` in a restricted
+operator environment with the token supplied by a secret manager. Keep the
+terminal output, draft feed and digest private. Never send live reports or
+credentials to this public repository, its Actions summaries or its issues.
+Review advisory disclosures and write public release notes separately.

@@ -1,5 +1,9 @@
 # Wardr Threat Network & Rapid-Defense Feeds
 
+Supply `WARDR_ADMIN_TOKEN` through a secret manager for operator access.
+Use `--admin-token-env` to name a different variable. Wardr no longer
+accepts a token on the command line or prints generated tokens.
+
 Wardr's **Collective Immune System** (`wardr/reporting.py`, `wardr/threat_network.py`, and `wardr/feeds.py`) lets individuals and organizations turn local zero-day sightings into verified, community-wide defenses—without forced telemetry, without leaking sensitive host data, and without remote code execution.
 
 ## Zero-day immune loop
