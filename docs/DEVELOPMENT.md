@@ -135,7 +135,7 @@ progress in `dist/release/X.Y.Z` until the release checks finish.
    installer catalogs. It publishes with the existing GitHub prerelease
    status, pushes the site for Render to deploy, then verifies the live
    site, feed, and downloads over HTTPS.
-   [Site release guide](https://github.com/Luminary-Analytics/wardr-site/blob/main/docs/release-and-hosting.md)
+   [Release guide](../packaging/README.md)
 4. After Render verification, it runs live checks on Windows x64, Apple Silicon
    and Intel Macs, and Linux ARM64 and x64. Each job verifies the published
    installer against its signed catalog and checks a fresh target installation.

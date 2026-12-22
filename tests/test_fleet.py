@@ -16,7 +16,8 @@ class WardrFleetTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = fleet.FleetStore(Path(self.tmp.name) / "server")
-        self.admin_user, self.admin_pass = self.store.ensure_bootstrap_admin("admin", "AdminPass123!")
+        self.admin_user, self.admin_pass = "admin", "AdminPass123!"
+        self.store.ensure_bootstrap_admin(self.admin_user, self.admin_pass)
         self.server = fleet.FleetServer(("127.0.0.1", 0), self.store)
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
         worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.025}, daemon=True)

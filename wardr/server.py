@@ -267,7 +267,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
             monitoring_status = self.server.state.monitor.status()
             threats = self.server.state.active_threats(monitoring_status)
             data = report_data(self.server.state.host, snapshot, monitoring=monitoring_status, threats=threats)
-        extension = path.rsplit(".", 1)[-1]
+        extension = "html" if path.endswith(".html") else "json"
         if extension == "html":
             body = html_plan(data) if plan else html_report(data)
             content_type = "text/html; charset=utf-8"

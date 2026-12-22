@@ -30,6 +30,7 @@ _DEPRECATED_TLS = {"SSLv2", "SSLv3", "TLSv1", "TLSv1.1"}
 def _probe_loopback_tls(port: int, *, timeout: float = 1.5) -> dict | None:
     """Perform a strictly local-loopback TLS handshake to check protocol version and cert expiry."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     try:

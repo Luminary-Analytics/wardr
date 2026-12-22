@@ -6,7 +6,7 @@ operator should be able to see what a check observed, understand the risk,
 take an appropriate action, and verify the result. Wardr keeps that workflow
 on the assessed host. The public website distributes releases and illustrates
 the workflow with sample data. [Wardr homepage](https://getwardr.com/) ·
-[Website repository](https://github.com/Luminary-Analytics/wardr-site)
+[Release downloads](https://getwardr.com/#release)
 
 The local runtime focuses on single-host posture, local exposure, selected
 event patterns, and matching supplied software inventories to published

@@ -32,6 +32,5 @@ ENTRYPOINT ["/bin/sh", "-ec", "\
   mkdir -p \"$STATE_DIR\"; \
   chmod 0700 \"$STATE_DIR\"; \
   ARGS=\"--state-dir $STATE_DIR threat-network --host 0.0.0.0 --port $PORT\"; \
-  if [ -n \"${WARDR_ADMIN_TOKEN:-}\" ]; then ARGS=\"$ARGS --admin-token $WARDR_ADMIN_TOKEN\"; fi; \
   if [ -f \"/run/secrets/feed-ed25519.pem\" ]; then ARGS=\"$ARGS --signing-key /run/secrets/feed-ed25519.pem\"; fi; \
   exec wardr $ARGS"]

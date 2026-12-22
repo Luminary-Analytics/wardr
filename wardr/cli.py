@@ -1,6 +1,8 @@
 """Wardr's desktop launcher and server-friendly commands."""
 
 import argparse
+import getpass
+import warnings
 import io
 import json
 import os
@@ -122,7 +124,7 @@ def _parser() -> argparse.ArgumentParser:
     fl_srv.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1).")
     fl_srv.add_argument("--port", type=lambda value: _integer(value, 0, 65535), default=8443)
     fl_srv.add_argument("--admin-user", default="admin", help="Initial bootstrap administrator username.")
-    fl_srv.add_argument("--admin-password", default=None, help="Initial bootstrap administrator password (auto-generated if omitted).")
+    fl_srv.add_argument("--admin-password-stdin", action="store_true", help="Read the initial administrator password from a protected pipe or file.")
     fl_enr = fleet_sub.add_parser("enroll", help="Enroll this machine into a Wardr Fleet control plane.")
     fl_enr.add_argument("--server", required=True, help="Wardr Fleet server URL (HTTPS for remote servers).")
     fl_enr.add_argument("--token", required=True, help="Short-lived enrollment token minted by a Fleet admin.")
@@ -137,7 +139,7 @@ def _parser() -> argparse.ArgumentParser:
     tn_cmd.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1).")
     tn_cmd.add_argument("--port", type=lambda value: _integer(value, 0, 65535), default=8787)
     tn_cmd.add_argument("--signing-key", type=Path, help="Optional Ed25519 private key PEM file for /v1/feeds/publish.")
-    tn_cmd.add_argument("--admin-token", default=None, help="Optional operator Bearer token (generated automatically if omitted).")
+    tn_cmd.add_argument("--admin-token-env", default="WARDR_ADMIN_TOKEN", help="Environment variable containing the operator token.")
 
     fl_cmd = commands.add_parser("feedback-loop", help="Pull live Threat Network telemetry & clusters and drive reviewed releases.")
     fl_sub = fl_cmd.add_subparsers(dest="feedback_action", required=True)
@@ -285,6 +287,28 @@ def _update_cli(check_only: bool) -> int:
     return 0
 
 
+def _bootstrap_password(from_stdin: bool) -> str:
+    """Accept a provisioned secret or require a prompt with echo disabled."""
+    if from_stdin:
+        if sys.stdin.isatty():
+            raise ValueError("Use a protected pipe or file with --admin-password-stdin.")
+        line = sys.stdin.readline(4097)
+        if len(line) > 4096:
+            raise ValueError("Password input is too long.")
+        return line.rstrip("\r\n")
+    if not sys.stdin.isatty():
+        raise ValueError("First launch requires a terminal or --admin-password-stdin.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("New Fleet administrator password: ")
+            if password != getpass.getpass("Confirm password: "):
+                raise ValueError("Passwords do not match.")
+            return password
+    except (EOFError, getpass.GetPassWarning) as exc:
+        raise ValueError("Cannot read the password securely.") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         if isinstance(sys.stdout, io.TextIOWrapper):
@@ -293,6 +317,9 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.reconfigure(encoding="utf-8")
     parser = _parser()
     arguments = list(sys.argv[1:] if argv is None else argv)
+    # argparse includes unrecognized arguments in its error text.
+    if any(arg.split("=", 1)[0] in ("--admin-password", "--admin-token") for arg in arguments):
+        parser.error("Use a password prompt, --admin-password-stdin or WARDR_ADMIN_TOKEN.")
     args = parser.parse_args(arguments)
     windows_launcher = argv is None and os.name == "nt" and Path(sys.argv[0]).name.lower() == "wardr.exe"
     directory = args.state_dir.expanduser().resolve() if args.state_dir else default_state_dir()
@@ -427,11 +454,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "fleet":
             if args.fleet_action == "server":
                 store = fleet.FleetStore(directory / "fleet")
-                created = store.ensure_bootstrap_admin(args.admin_user, args.admin_password)
+                if not store.list_operators():
+                    store.ensure_bootstrap_admin(args.admin_user, _bootstrap_password(args.admin_password_stdin))
                 with fleet.FleetServer((args.host, args.port), store) as srv:
                     print(f"Wardr Fleet console running at http://{args.host}:{srv.server_port}", flush=True)
-                    if created:
-                        print(f"Bootstrap admin credentials -> username: {created[0]}  password: {created[1]}", flush=True)
                     try:
                         srv.serve_forever()
                     except KeyboardInterrupt:
@@ -451,11 +477,11 @@ def main(argv: list[str] | None = None) -> int:
             store = threat_network.ThreatNetworkStore(directory / "threat-network")
             key_bytes = Path(args.signing_key).read_bytes() if args.signing_key else None
             with threat_network.ThreatNetworkServer(
-                (args.host, args.port), store, admin_token=args.admin_token, signing_key_pem=key_bytes,
+                (args.host, args.port), store, admin_token=os.environ.get(args.admin_token_env), signing_key_pem=key_bytes,
             ) as srv:
                 print(f"Wardr Threat Network listening on http://{args.host}:{srv.server_port}", flush=True)
-                if args.admin_token is None:
-                    print(f"Operator Bearer token: {srv.admin_token}", flush=True)
+                if not os.environ.get(args.admin_token_env):
+                    print("Operator access requires a configured token.", file=sys.stderr)
                 try:
                     srv.serve_forever()
                 except KeyboardInterrupt:

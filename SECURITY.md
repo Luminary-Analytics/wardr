@@ -39,4 +39,4 @@ inspection. For independent manual verification, obtain the trusted public
 key through a separate channel. Coordinate any key rotation with the
 installed app's key pin before publishing updates under the replacement key.
 [Verify a wheel](README.md#build-and-verify) ·
-[Site release guide](https://github.com/Luminary-Analytics/wardr-site/blob/main/docs/release-and-hosting.md)
+[Release guide](packaging/README.md)
