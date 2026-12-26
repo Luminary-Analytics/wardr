@@ -261,9 +261,14 @@ acting. Each successful assessment replaces the previous inventory.
 
 ### Update detection rules and package advisories
 
-The upcoming Wardr 0.5.4 release pins a dedicated verification key for the online defense feed.
-App upgrades still require the independent release signature. Older clients
-remain on the legacy feed. The published 0.5.3 build uses the legacy feed.
+Wardr 0.5.4 and later pin a dedicated verification key for the online defense feed.
+App upgrades still require the independent release signature. Versions through
+0.5.3 use the legacy feed.
+
+Wardr 0.5.5 can also compare plain numeric Maven, Composer, NuGet and RubyGems
+versions when a matching advisory supplies ecosystem ranges. Qualifiers and
+other unrecognized versions show as coverage gaps. A missing finding alone
+does not establish that a package is safe.
 
 While online, the desktop app, `wardr serve`, `wardr watch` and `wardr fleet agent`
 check for signed defenses at startup and hourly in the background. A successful

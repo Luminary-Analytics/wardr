@@ -61,3 +61,16 @@ class BootstrapTests(unittest.TestCase):
                 server.return_value.__enter__.return_value.admin_token = self.secret
                 self.assertEqual(cli.main(["--state-dir", str(self.root), "threat-network"]), 0)
             self.assertNotIn(self.secret, output.getvalue())
+
+    def test_custom_token_environment_and_retired_inline_options(self):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            with patch.dict("os.environ", WARDR_TEST_OPERATOR=self.secret), \
+                    patch.object(cli.threat_network, "ThreatNetworkServer") as server:
+                self.assertEqual(cli.main(["--state-dir", str(self.root), "threat-network",
+                                           "--admin-token-env", "WARDR_TEST_OPERATOR"]), 0)
+                self.assertEqual(server.call_args.kwargs["admin_token"], self.secret)
+            for prefix, option in ((["fleet", "server"], "--admin-password"), (["threat-network"], "--admin-token")):
+                with self.assertRaises(SystemExit):
+                    cli.main([*prefix, f"{option}={self.secret}"])
+        self.assertNotIn(self.secret, output.getvalue())

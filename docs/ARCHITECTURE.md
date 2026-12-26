@@ -101,8 +101,11 @@ checklist at the same time.
   Alerts are investigation leads.
 - Software matches cover the package identities and versions in the
   imported CycloneDX inventory and the supplied OSV advisory records.
-  The matcher handles enumerated versions, SemVer ranges, and numeric
-  PyPI release ranges. It reports gaps for unassessed ranges and
+  The matcher handles enumerated versions, SemVer ranges, numeric PyPI
+  releases and plain numeric Maven, Packagist, NuGet and RubyGems ranges.
+  For the latter four it compares one to four dot-separated integers, padding
+  missing parts with zero. Qualifiers, leading zeros and components over nine
+  digits are outside this subset. It reports gaps for unassessed ranges and
   packages without matching advisory entries. CISA catalog entries
   raise the priority of an existing version match.
 - The remediation plan combines failed or unknown device checks, software

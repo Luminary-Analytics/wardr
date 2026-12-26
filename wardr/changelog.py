@@ -7,6 +7,25 @@ from . import updater
 
 RELEASES: tuple[dict, ...] = (
     {
+        "version": "0.5.5",
+        "date": "",
+        "title": "Safer operator setup and broader package checks",
+        "summary": "Keep operator secrets out of command arguments and logs. Check more package versions offline.",
+        "highlights": [
+            {
+                "tag": "Improved", "title": "Private operator setup",
+                "detail": "Fleet prompts for the first password or reads it from a protected pipe. "
+                          "Threat Network reads the operator token from the environment. Rotate any secrets "
+                          "previously saved in logs or shell history.",
+            },
+            {
+                "tag": "New", "title": "More package comparisons",
+                "detail": "Check numeric Maven, Composer, NuGet and RubyGems releases against advisory ranges. "
+                          "Wardr flags versions it cannot compare as coverage gaps.",
+            },
+        ],
+    },
+    {
         "version": "0.5.4",
         "date": "2026-12-21",
         "title": "Independent defense signing",

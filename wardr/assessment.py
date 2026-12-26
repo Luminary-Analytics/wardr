@@ -26,7 +26,8 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z")
 _PACKAGE_TYPE = re.compile(r"[a-z][a-z0-9.-]{0,39}\Z")
 _SCOPE = (
     "Assessment uses the versions recorded in the supplied CycloneDX inventory and the supplied "
-    "OSV records. It evaluates enumerated versions, SemVer ranges, and numeric PyPI release ranges. "
+    "OSV records. It evaluates enumerated versions, SemVer ranges and numeric release ranges for "
+    "PyPI, Maven, Packagist, NuGet and RubyGems. "
     "Packages with no matching advisory entry remain outside the coverage of the imported data. "
     "CISA matches apply only to advisory IDs or aliases present in the supplied catalog."
 )
@@ -343,6 +344,14 @@ def _pypi_release(value):
     return int(match.group(1) or "0"), tuple(release)
 
 
+def _numeric_release(value):
+    """Common subset only. Never approximate qualifiers or branch names as stable releases."""
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){0,3}", value or ""):
+        return None
+    parts = tuple(map(int, value.split(".")))
+    return parts + (0,) * (4 - len(parts))
+
+
 def _canonical_version(package, value):
     if package.kind == "golang" and value.startswith("v") and _semver(value[1:]) is not None:
         return value[1:]
@@ -402,6 +411,8 @@ def _compile_range(entry, package):
         parse = _semver
     elif kind == "ECOSYSTEM" and package.kind == "pypi":
         parse = _pypi_release
+    elif kind == "ECOSYSTEM" and package.kind in {"maven", "composer", "nuget", "gem"}:
+        parse = _numeric_release
     else:
         reason = _display(kind, 24) or "unknown"
         raise ValueError(f"{reason} range ordering is unavailable for this package type.")
