@@ -4,6 +4,21 @@ Supply `WARDR_ADMIN_TOKEN` through a secret manager for operator access.
 Use `--admin-token-env` to name a different variable. Wardr no longer
 accepts a token on the command line or prints generated tokens.
 
+### Operator access under automated traffic
+
+Wardr 0.5.5 shares a failure budget across cluster reads and updates, the
+telemetry summary and feed publication. After ten invalid requests from
+one TCP peer in a rolling minute, further operator requests from that peer
+receive HTTP 429 until a failure ages out. Even valid requests must wait.
+Public health and feed downloads remain separate. Recent failures are
+held in memory for up to 4,096 peers. Restarting clears the counters.
+
+Only expose operator routes to trusted networks. A reverse proxy shares
+its address across users, so enforce per-user limits and strong authentication
+at that proxy. Wardr ignores forwarded IP headers. A distributed source or
+a stolen valid token can avoid a per-peer failure limit. Rotate exposed tokens,
+review audit logs and restrict who can reach these routes.
+
 Wardr's **Collective Immune System** (`wardr/reporting.py`, `wardr/threat_network.py`, and `wardr/feeds.py`) lets individuals and organizations turn local zero-day sightings into verified, community-wide defenses—without forced telemetry, without leaking sensitive host data, and without remote code execution.
 
 ## Zero-day immune loop

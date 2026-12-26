@@ -29,6 +29,29 @@ def listener(identifier, minutes_ago, endpoint):
 
 
 class ThreatHuntingTests(unittest.TestCase):
+    def test_sensitive_listener_only_correlates_recent_same_source_failures(self):
+        def drift(addr, ident="bind"):
+            return event(ident, 1, "Novel non-loopback TCP listener (baseline drift)", "TCP listeners",
+                         f"Endpoint {addr}:2375 was not present in this host's persistent listener baseline.")
+
+        def alerts(rows):
+            return [a for a in hunt(rows)["alerts"] if a["rule_id"] == "sensitive-listener-2375"]
+
+        for address in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "unknown"):
+            self.assertFalse(alerts([drift(address)]))
+        for source, title in (("Windows Security log", "Windows sign-in failed"),
+                              ("Linux SSH journal", "SSH authentication failed")):
+            burst = [event(i, 2, title, source) for i in range(6)]
+            pair = alerts([drift("::", "second"), *burst, drift("0.0.0.0")])
+            self.assertEqual(len({a["id"] for a in pair}), 2)
+            for alert in pair:
+                self.assertEqual(len(alert["event_ids"]), 7)
+                self.assertNotIn("ARTEX", alert["summary"])
+            for other in (event("old", 7, title, source), event("late", 0, title, source),
+                          event("wrong", 2, title, "other"), burst[0]):
+                single, = alerts([*burst[:5], other, drift("*")])
+                self.assertEqual(single["event_ids"], ["bind"])
+
     def test_authentication_window_keeps_unique_evidence_and_source(self):
         linux_title = "SSH authentication failed"
         linux_source = "Linux SSH journal"

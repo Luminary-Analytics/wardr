@@ -1,6 +1,6 @@
 """Self-hostable Wardr Threat Network intake, zero-day clustering, and Ed25519 feed server."""
 
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
@@ -175,6 +175,32 @@ class _RateLimiter:
                 for k in stale:
                     del self._buckets[k]
             return True
+
+
+class _OperatorGuard:
+    """Limit failed authentication across operator routes using only the TCP peer."""
+    def __init__(self):
+        self.failures: OrderedDict[str, deque[float]] = OrderedDict()
+        self.lock = threading.Lock()
+
+    def check(self, peer, headers, token):
+        with self.lock:
+            now = time.monotonic()
+            failures = self.failures.get(peer)
+            if failures is not None:
+                while failures and failures[0] <= now - 60:
+                    failures.popleft()
+                if len(failures) >= 10:
+                    return HTTPStatus.TOO_MANY_REQUESTS
+            if len(headers) == 1 and hmac.compare_digest(headers[0].encode(), f"Bearer {token}".encode()):
+                return HTTPStatus.OK
+            if failures is None:
+                if len(self.failures) >= 4096:
+                    self.failures.popitem(last=False)
+                failures = self.failures[peer] = deque()
+            failures.append(now)
+            self.failures.move_to_end(peer)
+            return HTTPStatus.UNAUTHORIZED
 
 
 class ThreatNetworkStore:
@@ -543,6 +569,7 @@ class ThreatNetworkServer(ThreadingHTTPServer):
         self.store = store
         self.admin_token = admin_token or secrets.token_urlsafe(32)
         self.signing_key_pem = signing_key_pem
+        self.operator_guard = _OperatorGuard()
         self.limiter = _RateLimiter()
         self.oauth_limiter = _RateLimiter(limit=60, window=60.0)
         self.oauth_broker = broker if broker is not None else oauth_broker.OAuthBroker()
@@ -596,10 +623,17 @@ class _ThreatNetworkHandler(BaseHTTPRequestHandler):
             return f"http://{host}"
         return None
 
-    def _is_admin(self) -> bool:
-        auth = self.headers.get("Authorization") or ""
-        expected = f"Bearer {self.server.admin_token}"
-        return hmac.compare_digest(auth.encode("utf-8", errors="ignore"), expected.encode("utf-8"))
+    def _require_operator(self) -> bool:
+        status = self.server.operator_guard.check(
+            self.client_address[0], self.headers.get_all("Authorization") or [], self.server.admin_token,
+        )
+        if status == HTTPStatus.OK:
+            return True
+        self.close_connection = True
+        message = ("Too many failed operator requests. Wait a minute before retrying."
+                   if status == HTTPStatus.TOO_MANY_REQUESTS else "Valid Bearer token required.")
+        self._json(status, {"error": message})
+        return False
 
     def _read_json(self, limit: int) -> dict:
         if self.headers.get_content_type() != "application/json":
@@ -672,13 +706,11 @@ class _ThreatNetworkHandler(BaseHTTPRequestHandler):
             else:
                 self._send(HTTPStatus.OK, published[1], "application/octet-stream", cache_control="public, max-age=300")
         elif path == "/v1/clusters":
-            if not self._is_admin():
-                self._json(HTTPStatus.UNAUTHORIZED, {"error": "Valid Bearer token required."})
+            if not self._require_operator():
                 return
             self._json(HTTPStatus.OK, {"clusters": self.server.store.list_clusters()})
         elif path == "/api/v1/telemetry/summary":
-            if not self._is_admin():
-                self._json(HTTPStatus.UNAUTHORIZED, {"error": "Valid Bearer token required."})
+            if not self._require_operator():
                 return
             self._json(HTTPStatus.OK, self.server.store.telemetry_summary())
         else:
@@ -710,8 +742,7 @@ class _ThreatNetworkHandler(BaseHTTPRequestHandler):
                 result = self.server.oauth_broker.exchange_code(body)
                 self._json(HTTPStatus.OK, result)
             elif path == "/v1/feeds/publish":
-                if not self._is_admin():
-                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "Valid Bearer token required."})
+                if not self._require_operator():
                     return
                 if not self.server.signing_key_pem:
                     self._json(HTTPStatus.CONFLICT, {"error": "Server was started without an Ed25519 signing key."})
@@ -720,8 +751,7 @@ class _ThreatNetworkHandler(BaseHTTPRequestHandler):
                 result = self.server.store.publish_feed(feed_doc, self.server.signing_key_pem)
                 self._json(HTTPStatus.OK, result)
             elif path.startswith("/v1/clusters/") and path.endswith("/status"):
-                if not self._is_admin():
-                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "Valid Bearer token required."})
+                if not self._require_operator():
                     return
                 fp = path[len("/v1/clusters/"):-len("/status")]
                 body = self._read_json(4096)

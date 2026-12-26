@@ -20,6 +20,19 @@ PARTIAL = [*FULL, {"available": False, "label": "UDP"}]
 
 
 class MonitorTests(unittest.TestCase):
+    def test_sensitive_listener_survives_evidence_limit_and_restart(self):
+        self.watch.poll()
+        endpoints = {("0.0.0.0", port) for port in range(10000, 10030)} | {("::", 11434)}
+        with patch.object(self.watch, "_capture", return_value=(endpoints, {}, [], [])):
+            self.watch.poll()
+        restarted = monitor.Monitor(state_dir=self.directory)
+        alerts = hunting.analyze(restarted.status())["alerts"]
+        matching = [a for a in alerts if a["rule_id"] == "sensitive-listener-11434"]
+        self.assertEqual(len(matching), 1)
+        self.assertIn("Ollama", matching[0]["title"])
+        self.assertEqual(matching[0]["severity"], "high")
+        self.assertEqual(self.posture()["level"], "red")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

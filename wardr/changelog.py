@@ -23,6 +23,11 @@ RELEASES: tuple[dict, ...] = (
                 "detail": "Check numeric Maven, Composer, NuGet and RubyGems releases against advisory ranges. "
                           "Wardr flags versions it cannot compare as coverage gaps.",
             },
+            {
+                "tag": "New", "title": "Watch for unexpected network access",
+                "detail": "Wardr prioritizes new listeners on common AI and management ports and connects them "
+                          "with recent sign-in failures. Threat Network limits repeated operator login failures.",
+            },
         ],
     },
     {
