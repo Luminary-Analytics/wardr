@@ -1,12 +1,15 @@
 """Explainable defensive detections over Wardr's bounded local event history."""
 
+import ipaddress
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import groupby
+
+from .surface import SENSITIVE_PORTS
 
 
 _LOOKBACK_HOURS = 24
@@ -123,10 +126,10 @@ def _repeated_events(
 
 def _alert(
     rule_id: str, title: str, severity: str, confidence: str, summary: str,
-    events: list[_Event], actions: list[str], *, mitigation_id: str | None = None,
+    events: list[_Event], actions: list[str], *, mitigation_id: str | None = None, anchor: _Event | None = None,
 ) -> dict:
     first, last = events[0], events[-1]
-    identity = sha256(f"{rule_id}/{first.id}".encode()).hexdigest()[:24]
+    identity = sha256(f"{rule_id}/{(anchor or first).id}".encode()).hexdigest()[:24]
     alert = {
         "id": identity,
         "rule_id": rule_id,
@@ -366,6 +369,24 @@ def _guardian_alerts(events: list[_Event]) -> Iterator[dict]:
             )
 
 
+def _sensitive_port(event):
+    if event.signal != ("TCP listeners", "Novel non-loopback TCP listener (baseline drift)"):
+        return None
+    match = re.fullmatch(r"Endpoint (\S+):([0-9]{1,5}) was not present in this host's persistent listener baseline\.",
+                         event.detail)
+    if not match:
+        return None
+    if match[1] != "*":
+        try:
+            ip = ipaddress.ip_address(match[1])
+        except ValueError:
+            return None
+        if (getattr(ip, "ipv4_mapped", None) or ip).is_loopback:
+            return None
+    port = int(match[2])
+    return port if port in SENSITIVE_PORTS else None
+
+
 def _baseline_drift_alerts(events: list[_Event]) -> Iterator[dict]:
     drift_titles = {
         "Novel non-loopback TCP listener (baseline drift)": (
@@ -393,7 +414,31 @@ def _baseline_drift_alerts(events: list[_Event]) -> Iterator[dict]:
             ],
         ),
     }
+    failures = {signal: deque(maxlen=_AUTH_MINIMUM) for signal in sorted(_AUTH_SIGNALS)}
     for event in events:
+        if event.signal in failures:
+            failures[event.signal].append(event)
+        port = _sensitive_port(event)
+        if port:
+            recent = next((list(group) for group in failures.values() if len(group) == _AUTH_MINIMUM
+                           and event.when - group[0].when <= _AUTH_WINDOW), [])
+            context = ("Six failed sign-ins from one log were recorded in the preceding five minutes. "
+                       "The events may be unrelated. " if recent else "")
+            yield _alert(
+                f"sensitive-listener-{port}",
+                f"New listener on a port commonly used by {SENSITIVE_PORTS[port]}",
+                "high", "medium",
+                f"{context}TCP port {port} opened on a non-loopback address. "
+                "Verify the process and network path. The port alone cannot establish internet access or compromise.",
+                [*recent, event],
+                [
+                    "Check the owning process in Exposure and confirm the change with the service owner.",
+                    "For local use, bind to loopback. For remote use, restrict network access and require authentication.",
+                    "If unexpected, preserve access logs, review sessions and revoke any exposed credentials.",
+                ],
+                anchor=event,
+            )
+            continue
         spec = drift_titles.get(event.title)
         if spec is None:
             continue

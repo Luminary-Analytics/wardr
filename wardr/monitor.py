@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .file_activity import FileActivity
+from .surface import SENSITIVE_PORTS
 
 
 _HISTORY_SIZE = 2000
@@ -652,8 +653,10 @@ class Monitor:
                     known_listeners = self._baselines.setdefault("listener", set())
                     if not had_baseline and not listeners:
                         baseline_updates.append(("listener", _EMPTY_BASELINE, at))
-                    current_keys = {f"{addr}:{port}" for addr, port in listeners}
-                    novel = sorted(current_keys - known_listeners)
+                    current_keys = {f"{addr}:{port}": port for addr, port in listeners}
+                    # Preserve high-risk signals even when a deployment exceeds the per-poll evidence cap.
+                    novel = sorted(current_keys.keys() - known_listeners,
+                                   key=lambda key: (current_keys[key] not in SENSITIVE_PORTS, key))
                     if had_baseline and novel:
                         for endpoint in novel[:16]:
                             events.append(_event(

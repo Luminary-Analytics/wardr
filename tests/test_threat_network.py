@@ -17,6 +17,31 @@ from wardr import feeds, hunting, reporting, threat_network
 
 
 class ThreatNetworkEndToEndTests(unittest.TestCase):
+    def test_operator_limit_shared_by_routes_but_not_public_health(self):
+        for _ in range(10):
+            status, _ = self._req("GET", "/v1/clusters", token="invalid")
+            self.assertEqual(status, 401)
+        for path in ("/api/v1/telemetry/summary", "/v1/clusters"):
+            self.assertEqual(self._req("GET", path, token=self.admin_token)[0], 429)
+        for path in ("/v1/feeds/publish", "/v1/clusters/example/status"):
+            self.assertEqual(self._req("POST", path)[0], 429)
+        self.assertEqual(self._req("GET", "/v1/health")[0], 200)
+
+    def test_operator_budget_is_per_peer_expires_and_does_not_log_tokens(self):
+        from unittest.mock import patch
+        guard = threat_network._OperatorGuard()
+        headers = ["Bearer " + self.admin_token]
+        with patch.object(threat_network.time, "monotonic", return_value=1) as clock:
+            for _ in range(20):
+                self.assertEqual(guard.check("peer", headers, self.admin_token), 200)
+            for _ in range(10):
+                self.assertEqual(guard.check("peer", headers * 2, self.admin_token), 401)
+            self.assertEqual(guard.check("peer", headers, self.admin_token), 429)
+            self.assertEqual(guard.check("other", headers, self.admin_token), 200)
+            self.assertNotIn(self.admin_token, repr(guard.failures))
+            clock.return_value = 61
+            self.assertEqual(guard.check("peer", headers, self.admin_token), 200)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

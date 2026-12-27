@@ -261,9 +261,32 @@ acting. Each successful assessment replaces the previous inventory.
 
 ### Update detection rules and package advisories
 
-The upcoming Wardr 0.5.4 release pins a dedicated verification key for the online defense feed.
-App upgrades still require the independent release signature. Older clients
-remain on the legacy feed. The published 0.5.3 build uses the legacy feed.
+Wardr 0.5.4 and later pin a dedicated verification key for the online defense feed.
+App upgrades still require the independent release signature. Versions through
+0.5.3 use the legacy feed.
+
+Wardr 0.5.5 can also compare plain numeric Maven, Composer, NuGet and RubyGems
+versions when a matching advisory supplies ecosystem ranges. Qualifiers and
+other unrecognized versions show as coverage gaps. A missing finding alone
+does not establish that a package is safe.
+
+### Reduce exposure to automated attacks
+
+Reports from [Google Threat Intelligence](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks)
+and [Okta](https://www.okta.com/en-nl/blog/threat-intelligence/state-aligned-artex-operator-targets-chipmakers-and-newsmakers/)
+describe ARTEX and other automated frameworks. Keep administrative interfaces
+private, require phishing-resistant MFA where available and rotate exposed keys.
+See [operator access controls](docs/THREAT_NETWORK.md#operator-access-under-automated-traffic).
+
+With monitoring enabled, Wardr 0.5.5 prioritizes newly observed non-loopback TCP
+endpoints on ports commonly used for Docker, etcd, Kubernetes, Kubelet, Ollama,
+LM Studio and ComfyUI. It correlates six recent failed sign-ins from one
+Windows Security or Linux SSH log within five minutes. Check Exposure for
+services already present when the baseline was created. Confirm the process,
+firewall policy and sign-in history before responding. These local signals
+cannot identify ARTEX, prove public reachability or confirm unauthorized access.
+
+### Automatic refresh
 
 While online, the desktop app, `wardr serve`, `wardr watch` and `wardr fleet agent`
 check for signed defenses at startup and hourly in the background. A successful

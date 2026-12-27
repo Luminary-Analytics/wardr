@@ -23,6 +23,32 @@ def timeline(*events, kind="SEMVER"):
 
 
 class AdvisoryAssessmentTests(unittest.TestCase):
+    def test_numeric_ecosystem_boundaries_and_qualifier_gaps(self):
+        for ecosystem, package, purl in (
+            ("Maven", "org.example:lib", "maven/org.example/lib"),
+            ("NuGet", "Example.Lib", "nuget/example.lib"),
+            ("Packagist", "vendor/lib", "composer/vendor/lib"),
+            ("RubyGems", "lib", "gem/lib"),
+        ):
+            with self.subTest(ecosystem=ecosystem):
+                inventory = bom(*(f"pkg:{purl}@{v}" for v in
+                                  ("1.2.9", "1.2.10.0", "1.2.10.1", "1.3", "1.3-rc1", "1.2.3.4.5", "1.02")))
+                for end, versions in (("fixed", {"1.2.10.0", "1.2.10.1"}),
+                                      ("last_affected", {"1.2.10.0", "1.2.10.1", "1.3"})):
+                    span = timeline(("introduced", "1.2.10"), (end, "1.3.0"), kind="ECOSYSTEM")
+                    record = advisory("TEST-REGISTRY", affected(ecosystem, package, ranges=[span]))
+                    result = assess_documents(inventory, record)
+                    self.assertEqual({r["version"] for r in result["findings"]}, versions)
+                    self.assertEqual({r["version"] for r in result["coverage_gaps"]},
+                                     {"1.3-rc1", "1.2.3.4.5", "1.02"})
+                    for finding in result["findings"]:
+                        self.assertEqual(finding["fixed_versions"], ["1.3.0"] if end == "fixed" else [])
+                bad = timeline(("introduced", "0"), ("fixed", "1.3-beta"), kind="ECOSYSTEM")
+                result = assess_documents(bom(f"pkg:{purl}@1.2"), advisory(
+                    "TEST-QUALIFIER", affected(ecosystem, package, ranges=[bad])))
+                self.assertFalse(result["findings"])
+                self.assertEqual(len(result["coverage_gaps"]), 1)
+
     def test_exact_identity_and_exploitation_requires_a_version_match(self):
         record = advisory(
             "TEST-1", affected("PyPI", "Sample_Project", versions=["1.2.0"]),

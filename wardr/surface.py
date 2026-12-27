@@ -5,7 +5,11 @@ import socket
 import ssl
 
 
+SENSITIVE_PORTS = {2375: "Docker", 2379: "etcd", 6443: "Kubernetes", 10250: "Kubelet",
+                   11434: "Ollama", 1234: "LM Studio", 8188: "ComfyUI"}
+
 _RISKY_SERVICES = {
+    10250: ("Possible Kubelet API", "high", "Check the owning service. Restrict node administration to trusted networks and require authenticated access."),
     2375: ("Unencrypted Docker daemon API", "critical", "Disable TCP :2375 immediately and use local Unix sockets or mutual-TLS (:2376)."),
     2379: ("etcd key-value store", "critical", "Restrict etcd strictly to loopback or a private mTLS-authenticated control-plane network."),
     6379: ("Redis in-memory store", "high", "Bind Redis to 127.0.0.1, enable ACL/requirepass, and block port 6379 on external interfaces."),
